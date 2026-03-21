@@ -3,7 +3,8 @@
 This directory contains the documentation for **Pavidi**.
 
 *   [**Introduction**](index.md) - Start here.
-*   [**Getting Started**](getting-started.md) - Installation and your first task.
+*   [**Installation**](installation.md) - Installation.
+*   [**Getting Started**](getting-started.md) - Your first task.
 *   [**Configuration**](configuration.md) - `p.toml` structure, environment variables, and more.
 *   [**Task Runner**](task-runner.md) - Defining tasks, dependencies, parallel execution.
 *   [**Portable Commands**](portable-commands.md) - Cross-platform commands like `p:rm`, `p:cp`.

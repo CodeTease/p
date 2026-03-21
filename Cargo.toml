@@ -1,19 +1,13 @@
 [package]
 name = "pavidi"
-version = "0.1.0"
+version = "0.2.0"
 description = "A task runner."
 license = "Apache-2.0"
 readme = "README.md"
-edition = "2024" 
+edition = "2024"
 authors = ["CodeTease"]
 repository = "https://github.com/CodeTease/p"
 homepage = "https://github.com/CodeTease/p/blob/main/README.md"
-
-[package.metadata.wix]
-upgrade-guid = "100DB47A-429D-428B-95DF-214CCFC773A9"
-path-guid = "E3F41D03-35F5-44CA-B2A6-7D8AD351941E"
-license = false
-eula = false
 
 [[bin]]
 name = "p"
@@ -61,7 +55,9 @@ regex = "1.12"
 ctrlc = "3.5"
 chrono = { version = "0.4", features = ["serde"] }
 
-# The profile that 'dist' will build with
-[profile.dist]
-inherits = "release"
-lto = "thin"
+[profile.release]
+strip = true
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

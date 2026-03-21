@@ -8,30 +8,30 @@ The core philosophy of Pavidi is to eliminate the friction of maintaining differ
 
 ## Table of Contents
 
-1.  [**Getting Started**](getting-started.md)
-    *   Installation (Script, Homebrew, Cargo)
+1.  [**Installation**](installation.md)
+2.  [**Getting Started**](getting-started.md)
     *   Hello World
-2.  [**Configuration**](configuration.md)
+3.  [**Configuration**](configuration.md)
     *   `p.toml` Structure
     *   Environment Variables & `.env` Files
     *   Dynamic Variables
-3.  [**Task Runner**](task-runner.md)
+4.  [**Task Runner**](task-runner.md)
     *   Task Definitions
     *   Dependencies & Parallel Execution
     *   Conditional Logic (`run_if`, `skip_if`)
     *   OS-Specific Overrides
-4.  [**Portable Commands**](portable-commands.md)
+5.  [**Portable Commands**](portable-commands.md)
     *   `p:rm`, `p:cp`, `p:mkdir`, etc.
     *   Why use them?
-5.  [**Smart Caching**](smart-caching.md)
+6.  [**Smart Caching**](smart-caching.md)
     *   Hashing Mechanism
     *   `sources` and `outputs`
     *   CI/CD Benefits
-6.  [**Advanced Topics**](advanced.md)
+7.  [**Advanced Topics**](advanced.md)
     *   Modular Configuration (Extensions)
     *   Logging & Debugging
     *   Secret Redaction
 
 ---
 
-[**Next step: Getting Started**](getting-started.md)
+[**Next step: Installation**](installation.md)
