@@ -171,6 +171,4 @@ FROM docker.cloudsmith.io/{{repo_path}}/{{bin}}:{{version}}-bookworm
 ```
 [/IF]
 
-<!-- Original template doesn't have this below message but this is a custom for Pavidi -->
-
 [**Next step: Get Started**](getting-started.md)
