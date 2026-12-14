@@ -17,7 +17,6 @@ use crate::logger::write_log;
 use self::task::RunnerTask;
 use self::cache::{is_up_to_date, save_cache};
 use self::portable::run_portable_command;
-use log::{info, error};
 use std::time::Instant;
 use std::thread;
 
@@ -205,7 +204,7 @@ fn execute_command_list(
         }
 
         if !capture_output {
-            info!("{} Executing: {}", "::".blue(), final_cmd);
+            println!("{} Executing: {}", "::".blue(), final_cmd);
         }
 
         let mut attempt = 0;
@@ -253,7 +252,7 @@ fn execute_command_list(
                 // Success
                 if log_enabled {
                         if let Ok(Some(path)) = write_log(task_name, &final_cmd, &captured_output, config, start_time.elapsed(), exit_code, &config.env) {
-                            info!("{} Log saved: {}", "📝".dimmed(), path.display());
+                            println!("{} Log saved: {}", "📝".dimmed(), path.display());
                         }
                 }
                 break;
@@ -271,7 +270,7 @@ fn execute_command_list(
                 if attempt < retry {
                     attempt += 1;
                     if !capture_output {
-                        info!("{} Command failed. Retrying ({}/{}) in {}s...", "🔄".yellow(), attempt, retry, retry_delay_duration.as_secs());
+                        println!("{} Command failed. Retrying ({}/{}) in {}s...", "🔄".yellow(), attempt, retry, retry_delay_duration.as_secs());
                     }
                     thread::sleep(retry_delay_duration);
                     continue;
@@ -346,7 +345,7 @@ pub fn recursive_runner(
     if !deps.is_empty() {
         if parallel_deps {
             if !capture_output {
-                info!("{} Running dependencies in parallel: {:?}...", "🚀".cyan(), deps);
+                println!("{} Running dependencies in parallel: {:?}...", "🚀".cyan(), deps);
             }
             
             // Snapshot the stack to avoid capturing &mut CallStack in the closure
@@ -367,12 +366,12 @@ pub fn recursive_runner(
                 .collect();
 
             if !errors.is_empty() {
-                for e in &errors { error!("{} {}", "❌".red(), e); }
+                for e in &errors { eprintln!("{} {}", "❌".red(), e); }
                 bail!("Dependency execution failed.");
             }
         } else {
             if !capture_output {
-                info!("{} Running dependencies sequentially...", "🔗".blue());
+                println!("{} Running dependencies sequentially...", "🔗".blue());
             }
             for dep in deps {
                 recursive_runner(&dep, config, call_stack, &[], capture_output, dry_run, trace, depth + 1)?;
@@ -403,7 +402,7 @@ pub fn recursive_runner(
 
             if code == 0 {
                 if !capture_output {
-                    info!("{} Skipping task '{}' because 'skip_if' condition met.", "⏭️".yellow(), task_name.bold());
+                    println!("{} Skipping task '{}' because 'skip_if' condition met.", "⏭️".yellow(), task_name.bold());
                 }
                 call_stack.pop(task_name);
                 return Ok(());
@@ -428,7 +427,7 @@ pub fn recursive_runner(
 
             if code != 0 {
                 if !capture_output {
-                    info!("{} Skipping task '{}' because 'run_if' condition failed.", "⏭️".yellow(), task_name.bold());
+                    println!("{} Skipping task '{}' because 'run_if' condition failed.", "⏭️".yellow(), task_name.bold());
                 }
                 call_stack.pop(task_name);
                 return Ok(());
@@ -467,7 +466,7 @@ pub fn recursive_runner(
         if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
             if is_up_to_date(task_name, srcs, outs, &config.env, &cmds, extra_args, trace)? {
                 if !capture_output {
-                    info!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
+                    println!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
                 }
                 call_stack.pop(task_name);
                 return Ok(());
@@ -478,7 +477,7 @@ pub fn recursive_runner(
     // 5. Execute Main Commands
 
     if !capture_output && !cmds.is_empty() {
-        info!("{} Running task: {}", "⚡".yellow(), task_name.bold());
+        println!("{} Running task: {}", "⚡".yellow(), task_name.bold());
     }
 
     let exec_opts = ExecOpts {
@@ -499,7 +498,7 @@ pub fn recursive_runner(
     let mut finally_result = Ok(());
     if let Some(f_cmds) = finally_cmds {
         if !capture_output {
-             info!("{} Running cleanup for: {}", "🧹".magenta(), task_name.bold());
+             println!("{} Running cleanup for: {}", "🧹".magenta(), task_name.bold());
         }
         let finally_opts = ExecOpts {
             retry: 0,

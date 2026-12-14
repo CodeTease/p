@@ -3,7 +3,6 @@ use colored::*;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::env;
-use log::{info, error};
 use wait_timeout::ChildExt;
 use std::time::Duration;
 use std::io::{BufReader, BufRead};
@@ -333,13 +332,13 @@ pub fn run_shell_command(
              if let Some(stdout_buf) = captured_stdout {
                  let s = stdout_buf.lock().unwrap();
                  if !s.trim().is_empty() {
-                     info!("[{}] {}", task_label.cyan(), s.trim());
+                     println!("[{}] {}", task_label.cyan(), s.trim());
                  }
              }
              if let Some(stderr_buf) = captured_stderr {
                  let s = stderr_buf.lock().unwrap();
                  if !s.trim().is_empty() {
-                     error!("[{}] {}", task_label.red(), s.trim());
+                     eprintln!("[{}] {}", task_label.red(), s.trim());
                  }
              }
         }
