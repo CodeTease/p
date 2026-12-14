@@ -173,3 +173,36 @@ pub fn save_cache(
     fs::write(cache_path, current_hash)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_does_not_depend_on_environment_insertion_order() {
+        let mut first = HashMap::new();
+        first.insert("B".to_string(), "2".to_string());
+        first.insert("A".to_string(), "1".to_string());
+
+        let mut second = HashMap::new();
+        second.insert("A".to_string(), "1".to_string());
+        second.insert("B".to_string(), "2".to_string());
+
+        assert_eq!(
+            compute_hash(&[], &first, &[], &[]).unwrap(),
+            compute_hash(&[], &second, &[], &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn hash_changes_with_commands_and_arguments() {
+        let env = HashMap::new();
+        let base = compute_hash(&[], &env, &["echo one".to_string()], &[]).unwrap();
+        let changed_command = compute_hash(&[], &env, &["echo two".to_string()], &[]).unwrap();
+        let changed_args =
+            compute_hash(&[], &env, &["echo one".to_string()], &["arg".to_string()]).unwrap();
+
+        assert_ne!(base, changed_command);
+        assert_ne!(base, changed_args);
+    }
+}
