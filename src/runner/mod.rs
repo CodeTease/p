@@ -282,50 +282,61 @@ pub fn recursive_runner(
 
     // skip_if
     if let Some(raw_cmd) = skip_if {
-        let cmd = expand_command(&raw_cmd, extra_args, &config.env);
-        // Silent execution
-        let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
-        
-        if trace {
-             eprintln!("{} [TRACE] skip_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
-        }
+        if dry_run {
+            println!("{} [DRY-RUN] Would evaluate skip_if: {}", "::".yellow(), raw_cmd);
+        } else {
+            let cmd = expand_command(&raw_cmd, extra_args, &config.env);
+            // Silent execution
+            let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 
-        if code == 0 {
-            if !capture_output {
-                info!("{} Skipping task '{}' because 'skip_if' condition met.", "⏭️".yellow(), task_name.bold());
+            if trace {
+                 eprintln!("{} [TRACE] skip_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
             }
-            call_stack.pop(task_name);
-            return Ok(());
+
+            if code == 0 {
+                if !capture_output {
+                    info!("{} Skipping task '{}' because 'skip_if' condition met.", "⏭️".yellow(), task_name.bold());
+                }
+                call_stack.pop(task_name);
+                return Ok(());
+            }
         }
     }
 
     // run_if
     if let Some(raw_cmd) = run_if {
-        let cmd = expand_command(&raw_cmd, extra_args, &config.env);
-        // Silent execution
-        let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
+        if dry_run {
+            println!("{} [DRY-RUN] Would evaluate run_if: {}", "::".yellow(), raw_cmd);
+        } else {
+            let cmd = expand_command(&raw_cmd, extra_args, &config.env);
+            // Silent execution
+            let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 
-        if trace {
-             eprintln!("{} [TRACE] run_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
-        }
-
-        if code != 0 {
-            if !capture_output {
-                info!("{} Skipping task '{}' because 'run_if' condition failed.", "⏭️".yellow(), task_name.bold());
+            if trace {
+                 eprintln!("{} [TRACE] run_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
             }
-            call_stack.pop(task_name);
-            return Ok(());
+
+            if code != 0 {
+                if !capture_output {
+                    info!("{} Skipping task '{}' because 'run_if' condition failed.", "⏭️".yellow(), task_name.bold());
+                }
+                call_stack.pop(task_name);
+                return Ok(());
+            }
         }
     }
 
-    // 3. Check Conditional Execution (Cache Check)
-    if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
-        if is_up_to_date(task_name, srcs, outs, &config.env, trace)? {
-            if !capture_output {
-                info!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
+    // 3. Check Conditional Execution (Cache Check). A preview never consults
+    // or writes the cache, so it always shows what would run.
+    if !dry_run {
+        if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
+            if is_up_to_date(task_name, srcs, outs, &config.env, trace)? {
+                if !capture_output {
+                    info!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
+                }
+                call_stack.pop(task_name);
+                return Ok(());
             }
-            call_stack.pop(task_name);
-            return Ok(());
         }
     }
 
@@ -403,9 +414,12 @@ pub fn recursive_runner(
         (Err(e), _) => Err(e),
         (Ok(_), Err(e)) => Err(e),
         (Ok(_), Ok(_)) => {
-            // Success: Update cache if sources AND outputs defined
-            if let (Some(srcs), Some(_)) = (&sources, &outputs) {
-                 save_cache(task_name, srcs, &config.env)?;
+            // Success: update the cache only for a real execution. A dry run
+            // must never make the next real run skip.
+            if !dry_run {
+                if let (Some(srcs), Some(_)) = (&sources, &outputs) {
+                     save_cache(task_name, srcs, &config.env)?;
+                }
             }
             if trace {
                  eprintln!("{} [TRACE] Exiting task: {} (Duration: {:.2?})", "  ".repeat(depth), task_name.bold(), task_start.elapsed());

@@ -88,7 +88,14 @@ pub fn compute_hash(sources: &[String], env: &HashMap<String, String>) -> Result
 }
 
 pub fn is_up_to_date(task_name: &str, sources: &[String], outputs: &[String], env: &HashMap<String, String>, trace: bool) -> Result<bool> {
-    ensure_cache_setup()?;
+    // This check must stay read-only. In particular it must not create .p/
+    // just because a task declares sources and outputs.
+    if !Path::new(CACHE_DIR).exists() {
+        if trace {
+            eprintln!("{} [TRACE] Cache miss for '{}': No cache directory.", "🔍".blue(), task_name);
+        }
+        return Ok(false);
+    }
 
     // 1. Check if all outputs exist
     for pattern in outputs {
