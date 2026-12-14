@@ -37,7 +37,11 @@ impl Redactor {
             .keys()
             .filter(|key| is_sensitive_key(key))
             .filter_map(|key| {
-                Regex::new(&format!(r"(?m)(\b{}\b\s*=\s*)\S+", regex::escape(key))).ok()
+                Regex::new(&format!(
+                    r"(?m)(\b{}\b\s*=\s*)[^\r\n]*",
+                    regex::escape(key)
+                ))
+                .ok()
             })
             .collect();
 

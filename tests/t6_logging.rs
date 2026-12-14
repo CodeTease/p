@@ -142,7 +142,7 @@ secret_patterns = ["TOPSECRET[^ ]*"]
 API_KEY = "abc123"
 
 [runner.leak]
-cmds = ["echo TOPSECRET=abc123", "echo API_KEY=abc123"]
+cmds = ["echo TOPSECRET=abc123", "echo API_KEY=abc123 hidden"]
 "#,
     );
 
@@ -151,6 +151,7 @@ cmds = ["echo TOPSECRET=abc123", "echo API_KEY=abc123"]
     let text = stdout(&output);
     assert!(!text.contains("TOPSECRET"));
     assert!(!text.contains("abc123"));
+    assert!(!text.contains("hidden"));
     assert!(text.contains("API_KEY=[REDACTED]"));
 }
 
