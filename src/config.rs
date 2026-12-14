@@ -320,3 +320,70 @@ pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
     compile_secret_patterns(&mut config);
     Ok(config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "pavidi-config-test-{}-{}-{}",
+                std::process::id(),
+                nanos,
+                sequence
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn write(&self, name: &str, contents: &str) {
+            fs::write(self.0.join(name), contents).unwrap();
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn dynamic_resolution_records_dynamic_provenance_last() {
+        let dir = TestDir::new();
+        dir.write(
+            "p.toml",
+            "[env]\nFOO = \"base\"\n\n[runner.default]\ncmds = [\"echo hi\"]\n",
+        );
+        dir.write("p.local.toml", "[env]\nFOO = \"$(echo extension)\"\n");
+        dir.write(".env", "FOO='$(echo dotenv)'\n");
+
+        let mut config = load_config(dir.path()).unwrap();
+        let sources: Vec<&str> = config.env_provenance["FOO"]
+            .iter()
+            .map(|(source, _)| source.as_str())
+            .collect();
+        assert_eq!(sources, vec!["p.toml", "p.local.toml", ".env"]);
+
+        resolve_dynamic_env(&mut config).unwrap();
+        let history = &config.env_provenance["FOO"];
+        assert_eq!(history.last().unwrap().0, "dynamic");
+        assert_eq!(history.last().unwrap().1, "dotenv");
+        assert_eq!(config.env["FOO"], "dotenv");
+    }
+}
