@@ -7,15 +7,34 @@ use crate::runner::common::expand_globs;
 
 pub fn handle_rm(args: &[String]) -> Result<()> {
     let args = expand_globs(args);
-    
+
     let mut recursive = false;
     let mut force = false;
     let mut paths = Vec::new();
+    let mut parsing_flags = true;
 
     for arg in &args {
-        if arg.starts_with('-') {
-            if arg.contains('r') || arg.contains('R') { recursive = true; }
-            if arg.contains('f') { force = true; }
+        if parsing_flags && arg == "--" {
+            parsing_flags = false;
+            continue;
+        }
+
+        if parsing_flags && arg.starts_with('-') && arg != "-" {
+            match arg.as_str() {
+                "-r" | "-R" | "--recursive" => recursive = true,
+                "-f" | "--force" => force = true,
+                combined if combined.starts_with('-') && !combined.starts_with("--") => {
+                    let flags = &combined[1..];
+                    if flags.is_empty()
+                        || !flags.chars().all(|flag| matches!(flag, 'r' | 'R' | 'f'))
+                    {
+                        bail!("rm: unsupported flag '{}'", combined);
+                    }
+                    recursive |= flags.contains(['r', 'R']);
+                    force |= flags.contains('f');
+                }
+                other => bail!("rm: unsupported flag '{}'", other),
+            }
         } else {
             paths.push(arg);
         }

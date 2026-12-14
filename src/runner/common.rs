@@ -1,6 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use glob::glob;
 
 pub fn expand_globs(args: &[String]) -> Vec<String> {
@@ -43,6 +43,48 @@ pub fn expand_globs(args: &[String]) -> Vec<String> {
         }
     }
     expanded_args
+}
+
+/// Resolve the source/destination pairs for cp and mv.
+///
+/// The last argument is the destination. With multiple sources it must be an
+/// existing directory; otherwise every source is written to that exact path.
+/// Each source is checked for existence before any copy or move starts.
+pub fn resolve_targets(paths: &[String]) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let (destination, sources) = paths
+        .split_last()
+        .context("Expected at least a source and a destination")?;
+    if sources.is_empty() {
+        bail!("Expected at least a source and a destination");
+    }
+
+    let destination = PathBuf::from(destination);
+    let destination_is_dir = destination.is_dir();
+
+    if sources.len() > 1 && !destination_is_dir {
+        bail!("Target '{}' is not a directory", destination.display());
+    }
+
+    let mut targets = Vec::with_capacity(sources.len());
+    for source in sources {
+        let source_path = PathBuf::from(source);
+        if !source_path.exists() {
+            bail!("Source not found: {}", source);
+        }
+
+        let target = if destination_is_dir {
+            destination.join(
+                source_path
+                    .file_name()
+                    .context("Invalid source filename")?,
+            )
+        } else {
+            destination.clone()
+        };
+        targets.push((source_path, target));
+    }
+
+    Ok(targets)
 }
 
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {

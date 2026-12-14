@@ -2,21 +2,30 @@
 
 use anyhow::{Result, Context, bail};
 use std::fs;
-use std::path::Path;
 use crate::runner::common::copy_dir_recursive;
 use crate::runner::common::expand_globs;
+use crate::runner::common::resolve_targets;
 
 pub fn handle_cp(args: &[String]) -> Result<()> {
     let expanded_args = expand_globs(args);
 
     let mut recursive = false;
     let mut paths = Vec::new();
+    let mut parsing_flags = true;
 
     for arg in &expanded_args {
-        if arg == "-r" || arg == "-R" || arg == "--recursive" {
-            recursive = true;
+        if parsing_flags && arg == "--" {
+            parsing_flags = false;
+            continue;
+        }
+
+        if parsing_flags && arg.starts_with('-') && arg != "-" {
+            match arg.as_str() {
+                "-r" | "-R" | "--recursive" => recursive = true,
+                other => bail!("cp: unsupported flag '{}'", other),
+            }
         } else {
-            paths.push(arg);
+            paths.push(arg.clone());
         }
     }
 
@@ -24,36 +33,24 @@ pub fn handle_cp(args: &[String]) -> Result<()> {
         bail!("cp requires at least source and destination");
     }
 
-    let dest = paths.pop().unwrap(); // Last one is dest
-    let sources = paths;
-
-    let dest_path = Path::new(&dest);
-    let dest_is_dir = dest_path.is_dir();
-
-    if sources.len() > 1 && !dest_is_dir {
-        bail!("Target '{}' is not a directory", dest);
-    }
-
-    for src in sources {
-        let src_path = Path::new(src); // No need for &src here as src is String (actually &String if from &expanded_args, wait)
-        if !src_path.exists() {
-            bail!("Source not found: {}", src);
-        }
-
-        let target = if dest_is_dir {
-            dest_path.join(src_path.file_name().ok_or_else(|| anyhow::anyhow!("Invalid source filename"))?)
-        } else {
-            dest_path.to_path_buf()
-        };
-
-        if src_path.is_dir() {
+    for (source, target) in resolve_targets(&paths)? {
+        if source.is_dir() {
             if recursive {
-                copy_dir_recursive(src_path, &target)?;
+                copy_dir_recursive(&source, &target)?;
             } else {
-                bail!("Omitting directory '{}' (use -r to copy)", src);
+                bail!(
+                    "Omitting directory '{}' (use -r to copy)",
+                    source.display()
+                );
             }
         } else {
-            fs::copy(src_path, &target).with_context(|| format!("Failed to copy {} to {}", src, target.display()))?;
+            fs::copy(&source, &target).with_context(|| {
+                format!(
+                    "Failed to copy {} to {}",
+                    source.display(),
+                    target.display()
+                )
+            })?;
         }
     }
 
