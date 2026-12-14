@@ -239,7 +239,7 @@ fn execute_command_list(
             // Dispatch portable commands directly; everything else goes
             // through the selected shell.
             if let Some(args) = &portable_args {
-                    if let Err(e) = run_portable_command(args, trace) {
+                    if let Err(e) = run_portable_command(args) {
                         execution_failed = true;
                         execution_error = redactor.redact(&e.to_string());
                         exit_code = 1;

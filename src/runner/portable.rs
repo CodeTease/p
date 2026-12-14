@@ -5,13 +5,12 @@ use crate::runner::handler::rm::handle_rm;
 use crate::runner::handler::ls::handle_ls;
 use crate::runner::handler::mv::handle_mv;
 use crate::runner::handler::cat::handle_cat;
-use colored::*;
 
 const SHELL_OPERATORS: &[&str] = &[
     "&&", "||", ";", "|", "&", ">", "<", ">>", "2>", "2>>", "<<",
 ];
 
-pub fn run_portable_command(args: &[String], trace: bool) -> Result<()> {
+pub fn run_portable_command(args: &[String]) -> Result<()> {
     let Some(command) = args.first() else {
         return Ok(());
     };
@@ -27,10 +26,7 @@ pub fn run_portable_command(args: &[String], trace: bool) -> Result<()> {
         );
     }
 
-    if trace {
-        eprintln!("{} [TRACE] Portable command: {}", "⚙️".cyan(), args.join(" "));
-    }
-
+    // The runner emits the redacted raw/expanded trace lines before dispatch.
     match command.as_str() {
         "p:rm" => handle_rm(&args[1..]),
         "p:mkdir" => handle_mkdir(&args[1..]),
