@@ -9,7 +9,7 @@ use colored::*;
 use std::collections::HashSet;
 use std::time::Duration;
 use rayon::prelude::*;
-use crate::config::{PavidiConfig, LogStrategy, active_settings};
+use crate::config::{PavidiConfig, LogStrategy, active_settings, active_shell};
 use crate::utils::{
     detect_shell, expand_portable_command, expand_positional_args, run_shell_command, CaptureMode,
 };
@@ -433,9 +433,7 @@ pub fn recursive_runner(
 
     // 2. Logic Gates (Conditional Execution)
     // Detect shell (needed for condition checks)
-    let shell_pref = config.project.as_ref().and_then(|p| p.shell.as_ref())
-        .or(config.module.as_ref().and_then(|m| m.shell.as_ref()));
-    let shell_cmd = detect_shell(shell_pref);
+    let shell_cmd = detect_shell(active_shell(config));
     let redactor = Redactor::from_config(config);
 
     // skip_if

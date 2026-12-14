@@ -64,9 +64,19 @@ pub fn active_settings(config: &PavidiConfig) -> Option<&Settings> {
     config.project.as_ref().or(config.module.as_ref())
 }
 
+/// Mutable access to the active `[project]`/`[module]` section.
+pub fn active_settings_mut(config: &mut PavidiConfig) -> Option<&mut Settings> {
+    config.project.as_mut().or(config.module.as_mut())
+}
+
 /// Metadata of the active `[project]`/`[module]` section.
 pub fn active_metadata(config: &PavidiConfig) -> Option<&Metadata> {
     active_settings(config).map(|settings| &settings.metadata)
+}
+
+/// Configured shell, if the active section specifies one.
+pub fn active_shell(config: &PavidiConfig) -> Option<&str> {
+    active_settings(config).and_then(|settings| settings.shell.as_deref())
 }
 
 fn merge_configurations(base: &mut PavidiConfig, extension: PavidiConfig) {
@@ -237,7 +247,7 @@ static DYNAMIC_ENV_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\$\((.*)\)$").unwrap());
 
 fn compile_secret_patterns(config: &mut PavidiConfig) {
-    let Some(settings) = config.project.as_mut().or(config.module.as_mut()) else {
+    let Some(settings) = active_settings_mut(config) else {
         return;
     };
 
@@ -261,12 +271,7 @@ fn compile_secret_patterns(config: &mut PavidiConfig) {
 /// to run. Inspection commands (`--list`, `--info`, `--env`) and dry runs keep
 /// the raw values untouched.
 pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
-    let shell_pref = config
-        .project
-        .as_ref()
-        .and_then(|project| project.shell.as_ref())
-        .or(config.module.as_ref().and_then(|module| module.shell.as_ref()));
-    let shell = detect_shell(shell_pref);
+    let shell = detect_shell(active_shell(config));
 
     let mut updates = HashMap::new();
 

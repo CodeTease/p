@@ -394,9 +394,9 @@ pub fn run_shell_command(
     Ok((0, final_log))
 }
 
-pub fn detect_shell(config_shell: Option<&String>) -> String {
-    if let Some(s) = config_shell {
-        return s.clone();
+pub fn detect_shell(config_shell: Option<&str>) -> String {
+    if let Some(shell) = config_shell {
+        return shell.to_string();
     }
     
     if let Ok(s) = env::var("SHELL") {
