@@ -24,6 +24,7 @@ fn is_sensitive_key(key: &str) -> bool {
 pub struct Redactor {
     patterns: Vec<Regex>,
     assignments: Vec<Regex>,
+    sensitive_values: Vec<String>,
 }
 
 impl Redactor {
@@ -45,14 +46,27 @@ impl Redactor {
             })
             .collect();
 
+        // Values of sensitive keys may appear in output without their `KEY=`
+        // prefix (for example `echo $API_KEY`).
+        let mut sensitive_values: Vec<String> = config
+            .env
+            .iter()
+            .filter(|(key, value)| is_sensitive_key(key) && !value.is_empty())
+            .map(|(_, value)| value.clone())
+            .collect();
+        sensitive_values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+
         Self {
             patterns,
             assignments,
+            sensitive_values,
         }
     }
 
     pub fn has_redactions(&self) -> bool {
-        !self.patterns.is_empty() || !self.assignments.is_empty()
+        !self.patterns.is_empty()
+            || !self.assignments.is_empty()
+            || !self.sensitive_values.is_empty()
     }
 
     pub fn redact(&self, content: &str) -> String {
@@ -62,6 +76,10 @@ impl Redactor {
             redacted = assignment
                 .replace_all(&redacted, "${1}[REDACTED]")
                 .to_string();
+        }
+
+        for value in &self.sensitive_values {
+            redacted = redacted.replace(value, "[REDACTED]");
         }
 
         for pattern in &self.patterns {
