@@ -1,4 +1,4 @@
-use anyhow::{Result, Context, bail};
+use anyhow::{Result, bail};
 use crate::runner::handler::cp::handle_cp;
 use crate::runner::handler::mkdir::handle_mkdir;
 use crate::runner::handler::rm::handle_rm;
@@ -7,16 +7,13 @@ use crate::runner::handler::mv::handle_mv;
 use crate::runner::handler::cat::handle_cat;
 use colored::*;
 
-pub fn run_portable_command(cmd_str: &str, trace: bool) -> Result<()> {
-    let args = shell_words::split(cmd_str).context("Failed to parse portable command arguments")?;
-    if args.is_empty() {
+pub fn run_portable_command(args: &[String], trace: bool) -> Result<()> {
+    let Some(command) = args.first() else {
         return Ok(());
-    }
-
-    let command = &args[0];
+    };
 
     if trace {
-        eprintln!("{} [TRACE] Portable command: {}", "⚙️".cyan(), cmd_str);
+        eprintln!("{} [TRACE] Portable command: {}", "⚙️".cyan(), args.join(" "));
     }
 
     match command.as_str() {

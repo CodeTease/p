@@ -10,7 +10,9 @@ use std::collections::HashSet;
 use std::time::Duration;
 use rayon::prelude::*;
 use crate::config::{PavidiConfig, LogStrategy, active_settings};
-use crate::utils::{detect_shell, expand_command, run_shell_command, CaptureMode};
+use crate::utils::{
+    detect_shell, expand_portable_command, expand_positional_args, run_shell_command, CaptureMode,
+};
 use crate::logger::write_log;
 use self::task::RunnerTask;
 use self::cache::{is_up_to_date, save_cache};
@@ -181,8 +183,16 @@ fn execute_command_list(
             eprintln!("{} {} [TRACE] Raw command: '{}'", indent, "⚙️".cyan(), cmd);
         }
 
-        // Apply Argument Expansion ($1, $2...) and Env Var Interpolation
-        let final_cmd = expand_command(cmd, extra_args, &config.env);
+        // Shell commands receive only positional-argument expansion; the
+        // child shell expands environment variables with its own quoting
+        // rules. Portable commands are split first and interpolated per token.
+        let portable = cmd.trim_start().starts_with("p:");
+        let (final_cmd, portable_args) = if portable {
+            let args = expand_portable_command(cmd, extra_args, &config.env)?;
+            (args.join(" "), Some(args))
+        } else {
+            (expand_positional_args(cmd, extra_args), None)
+        };
 
         if trace {
             let indent = "  ".repeat(depth);
@@ -207,9 +217,10 @@ fn execute_command_list(
             let mut execution_failed = false;
             let mut execution_error = String::new();
 
-            // Fallback to legacy portable/shell command
-            if final_cmd.trim_start().starts_with("p:") {
-                    if let Err(e) = run_portable_command(&final_cmd, trace) {
+            // Dispatch portable commands directly; everything else goes
+            // through the selected shell.
+            if let Some(args) = &portable_args {
+                    if let Err(e) = run_portable_command(args, trace) {
                         execution_failed = true;
                         execution_error = e.to_string();
                         exit_code = 1;
@@ -382,7 +393,7 @@ pub fn recursive_runner(
         } else {
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
-            let cmd = expand_command(&raw_cmd, &[], &config.env);
+            let cmd = expand_positional_args(&raw_cmd, &[]);
             // Silent execution
             let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 
@@ -407,7 +418,7 @@ pub fn recursive_runner(
         } else {
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
-            let cmd = expand_command(&raw_cmd, &[], &config.env);
+            let cmd = expand_positional_args(&raw_cmd, &[]);
             // Silent execution
             let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 

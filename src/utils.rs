@@ -18,10 +18,13 @@ pub enum CaptureMode {
     Tee,
 }
 
-/// Replaces $1, $2... with corresponding args.
-/// Then replaces ${VAR} or $VAR with values from env_vars.
-/// Fallback for args: If no placeholders found, append args to the end.
-pub fn expand_command(cmd_template: &str, args: &[String], env_vars: &HashMap<String, String>) -> String {
+/// Replace `$1`, `$2`, ... and `$@` in a shell command template.
+///
+/// Environment variables are deliberately left untouched: the child shell
+/// already receives the config environment and performs expansion with the
+/// correct quoting rules. Fallback for args: when no placeholders are found,
+/// append the arguments to the end.
+pub fn expand_positional_args(cmd_template: &str, args: &[String]) -> String {
     let mut expanded = cmd_template.to_string();
     let mut replaced_args = false;
 
@@ -31,7 +34,7 @@ pub fn expand_command(cmd_template: &str, args: &[String], env_vars: &HashMap<St
         expanded = expanded.replace("$@", &args.join(" "));
         replaced_args = true;
     }
-    
+
     // 1. Argument Substitution ($1, $2...)
     if !args.is_empty() {
         for (i, arg) in args.iter().enumerate() {
@@ -44,23 +47,50 @@ pub fn expand_command(cmd_template: &str, args: &[String], env_vars: &HashMap<St
 
         // Backward Compatibility: Append if no placeholders used (neither $@ nor $N)
         if !replaced_args {
-            expanded.push_str(" ");
+            expanded.push(' ');
             expanded.push_str(&args.join(" "));
         }
     }
 
-    // 2. Env Var Interpolation (${VAR} or $VAR)
+    expanded
+}
+
+/// Expand `${VAR}`/`$VAR` inside one already-split portable argument.
+///
+/// Portable commands do not run through a shell, so this is the only place
+/// environment values are applied. The result is never re-split, which keeps
+/// spaces and metacharacters inside a single argument.
+pub fn interpolate_env_token(token: &str, env_vars: &HashMap<String, String>) -> String {
     let re = Regex::new(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
-    
-    expanded = re.replace_all(&expanded, |caps: &regex::Captures| {
-        let key = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
+
+    re.replace_all(token, |caps: &regex::Captures| {
+        let key = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
         match env_vars.get(key) {
             Some(val) => val.to_string(),
-            None => caps.get(0).unwrap().as_str().to_string(), // Keep original if not found
+            None => caps.get(0).unwrap().as_str().to_string(),
         }
-    }).to_string();
-    
-    expanded
+    })
+    .to_string()
+}
+
+/// Prepare a portable command for dispatch: expand positional arguments,
+/// split with shell-word rules, then interpolate environment placeholders per
+/// token without re-splitting.
+pub fn expand_portable_command(
+    cmd_str: &str,
+    args: &[String],
+    env_vars: &HashMap<String, String>,
+) -> Result<Vec<String>> {
+    let expanded = expand_positional_args(cmd_str, args);
+    let tokens = shell_words::split(&expanded).context("Failed to parse portable command arguments")?;
+    Ok(tokens
+        .iter()
+        .map(|token| interpolate_env_token(token, env_vars))
+        .collect())
 }
 
 pub fn run_shell_command(
@@ -236,68 +266,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_expand_command_legacy_append() {
+    fn test_expand_positional_args_legacy_append() {
         let cmd = "echo hello";
         let args = vec!["world".to_string()];
-        let env = HashMap::new();
-        let expanded = expand_command(cmd, &args, &env);
+        let expanded = expand_positional_args(cmd, &args);
         assert_eq!(expanded, "echo hello world");
     }
 
     #[test]
-    fn test_expand_command_positional_args() {
+    fn test_expand_positional_args_positional() {
         let cmd = "echo $1 $2";
         let args = vec!["hello".to_string(), "world".to_string()];
-        let env = HashMap::new();
-        let expanded = expand_command(cmd, &args, &env);
+        let expanded = expand_positional_args(cmd, &args);
         assert_eq!(expanded, "echo hello world");
     }
 
     #[test]
-    fn test_expand_command_splat_args() {
+    fn test_expand_positional_args_splat() {
         let cmd = "echo $@ end";
         let args = vec!["hello".to_string(), "world".to_string()];
-        let env = HashMap::new();
-        let expanded = expand_command(cmd, &args, &env);
+        let expanded = expand_positional_args(cmd, &args);
         assert_eq!(expanded, "echo hello world end");
     }
 
     #[test]
-    fn test_expand_command_splat_args_no_args() {
+    fn test_expand_positional_args_splat_no_args() {
         let cmd = "echo $@ end";
-        let args = vec![];
-        let env = HashMap::new();
-        let expanded = expand_command(cmd, &args, &env);
-        assert_eq!(expanded, "echo  end"); // Note the double space, depends on join empty logic
+        let expanded = expand_positional_args(cmd, &[]);
+        assert_eq!(expanded, "echo  end");
     }
-    
+
     #[test]
-    fn test_expand_command_splat_overrides_append() {
+    fn test_expand_positional_args_splat_overrides_append() {
         let cmd = "echo $@";
         let args = vec!["hello".to_string()];
-        let env = HashMap::new();
-        let expanded = expand_command(cmd, &args, &env);
-        assert_eq!(expanded, "echo hello"); 
+        let expanded = expand_positional_args(cmd, &args);
+        assert_eq!(expanded, "echo hello");
         // Should NOT be "echo hello hello"
     }
 
     #[test]
-    fn test_expand_command_env_vars() {
-        let cmd = "echo $MY_VAR";
-        let args = vec![];
-        let mut env = HashMap::new();
-        env.insert("MY_VAR".to_string(), "value".to_string());
-        let expanded = expand_command(cmd, &args, &env);
-        assert_eq!(expanded, "echo value");
+    fn test_shell_env_vars_are_left_to_the_shell() {
+        let cmd = "echo $MY_VAR '$ALSO_MY_VAR'";
+        let expanded = expand_positional_args(cmd, &[]);
+        assert_eq!(expanded, cmd);
     }
-    
+
     #[test]
-    fn test_expand_command_mixed_splat_and_env() {
-        let cmd = "echo $@ $MY_VAR";
-        let args = vec!["arg1".to_string()];
+    fn test_portable_env_interpolation_is_token_wise() {
+        let mut env = HashMap::new();
+        env.insert("MY_VAR".to_string(), "value with spaces".to_string());
+
+        let expanded = expand_portable_command("p:cat $MY_VAR", &[], &env).unwrap();
+        assert_eq!(expanded, vec!["p:cat", "value with spaces"]);
+    }
+
+    #[test]
+    fn test_portable_positional_and_env_interpolation() {
         let mut env = HashMap::new();
         env.insert("MY_VAR".to_string(), "value".to_string());
-        let expanded = expand_command(cmd, &args, &env);
-        assert_eq!(expanded, "echo arg1 value");
+
+        let args = vec!["arg1".to_string()];
+        let expanded = expand_portable_command("p:cat $1 $MY_VAR", &args, &env).unwrap();
+        assert_eq!(expanded, vec!["p:cat", "arg1", "value"]);
     }
 }
