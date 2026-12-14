@@ -30,7 +30,7 @@ APP_ENV = "dev"
     *   Defaults: `sh` on Unix, `pwsh` or `cmd` on Windows.
 *   `log_strategy`: (Optional) Control logging verbosity ("always", "error-only", "none").
 *   `log_plain`: (Optional) Set to `true` to disable colored output.
-*   `secret_patterns`: (Optional) List of regex patterns to redact from logs.
+*   `secret_patterns`: (Optional) List of regex patterns to redact from logs and console output.
 
 ### Environment Variables (`[env]`)
 

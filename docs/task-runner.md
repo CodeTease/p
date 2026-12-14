@@ -84,13 +84,15 @@ ignore_failure = true
 
 ## Cleanup (`finally`)
 
-The `finally` block specifies commands that run **after** the main commands, regardless of success or failure. This is useful for cleanup.
+The `finally` block specifies commands that run **after** the main commands have started, whether they succeed or fail. This is useful for cleanup.
 
 ```toml
 [runner.integration_test]
 cmds = ["./run_tests.sh"]
-finally = ["./cleanup_db.sh"] # Always runs
+finally = ["./cleanup_db.sh"] # Runs after the main commands, success or failure
 ```
+
+`finally` does not run when the task is skipped before execution (for example by `run_if` or `skip_if`), when a cache hit skips it, or when a dependency fails before the task starts.
 
 ## OS-Specific Overrides
 

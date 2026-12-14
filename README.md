@@ -80,7 +80,7 @@ description = "A sample project"
 shell = "bash" # Optional: Force a specific shell (defaults to system default)
 log_strategy = "always" # Options: "always", "error-only", "none"
 log_plain = false # Disable colored logs if true
-secret_patterns = ["API_KEY_.*"] # Regex patterns to redact in logs
+secret_patterns = ["API_KEY_.*"] # Regex patterns to redact in logs and console output
 ```
 
 ### Environment Variables (`[env]`)
@@ -180,5 +180,5 @@ You can split configuration into multiple files using the naming convention `p.*
 - Modular configurations for large projects.
 
 ### Smart Caching
-Pavidi computes a BLAKE3 hash of the files matched by `sources` and the environment variables. It compares this against a stored hash. If the hash matches AND the files in `outputs` exist, the task is skipped.
+Pavidi computes a BLAKE3 hash of the files matched by `sources`, the environment variables, the effective commands, and any task arguments. It compares this against a stored hash. If the hash matches AND the files in `outputs` exist, the task is skipped.
 

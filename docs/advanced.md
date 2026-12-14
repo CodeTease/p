@@ -15,7 +15,8 @@ For large projects or user-specific overrides, you can split your configuration 
 ### Merging Rules
 
 *   **Extensions are loaded alphabetically.**
-*   **Deep Merge:** `[env]` and `[runner]` sections are merged.
+*   **Sections are merged:** `[env]` keys and `[runner]` task names are added or overridden individually.
+*   **Task tables are replaced:** a task with the same name in a later file replaces the earlier task as a whole; its fields are not deep-merged.
 *   **Overrides:** Values in later files override those in earlier files.
 
 ## Logging & Debugging
