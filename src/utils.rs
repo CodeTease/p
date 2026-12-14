@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::env;
 use wait_timeout::ChildExt;
 use std::time::Duration;
-use std::io::{BufReader, BufRead};
+use std::io::{BufReader, BufRead, Read};
 use regex::Regex;
 use std::thread;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -211,6 +211,45 @@ pub fn expand_portable_command(
         .collect())
 }
 
+/// Read one child stream, redact it, optionally tee it to the terminal, and
+/// accumulate it for logging and buffer-mode reporting.
+fn pump<R: Read + Send + 'static>(
+    reader: R,
+    is_stderr: bool,
+    mode: CaptureMode,
+    log: Arc<Mutex<String>>,
+    buffer: Option<Arc<Mutex<String>>>,
+    redactor: Option<Redactor>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        for line in reader.lines().map_while(Result::ok) {
+            let line = match &redactor {
+                Some(redactor) => redactor.redact(&line),
+                None => line,
+            };
+
+            if mode == CaptureMode::Tee {
+                if is_stderr {
+                    eprintln!("{}", line);
+                } else {
+                    println!("{}", line);
+                }
+            }
+
+            let mut log = log.lock().unwrap();
+            log.push_str(&line);
+            log.push('\n');
+
+            if let Some(buffer) = &buffer {
+                let mut buffer = buffer.lock().unwrap();
+                buffer.push_str(&line);
+                buffer.push('\n');
+            }
+        }
+    })
+}
+
 pub fn run_shell_command(
     cmd_str: &str,
     env_vars: &HashMap<String, String>,
@@ -256,67 +295,25 @@ pub fn run_shell_command(
 
     if mode != CaptureMode::Inherit {
         if let Some(stdout) = child.stdout.take() {
-            let log_clone = captured_log.clone();
-            let buf_clone = captured_stdout.clone();
-            let mode_clone = mode;
-            let redactor_clone = redactor.cloned();
-            threads.push(thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
-                    if let Ok(l) = line {
-                        let l = match &redactor_clone {
-                            Some(redactor) => redactor.redact(&l),
-                            None => l,
-                        };
-
-                        if mode_clone == CaptureMode::Tee {
-                            println!("{}", l);
-                        }
-
-                        let mut g_log = log_clone.lock().unwrap();
-                        g_log.push_str(&l);
-                        g_log.push('\n');
-
-                        if let Some(buf) = &buf_clone {
-                            let mut g_buf = buf.lock().unwrap();
-                            g_buf.push_str(&l);
-                            g_buf.push('\n');
-                        }
-                    }
-                }
-            }));
+            threads.push(pump(
+                stdout,
+                false,
+                mode,
+                captured_log.clone(),
+                captured_stdout.clone(),
+                redactor.cloned(),
+            ));
         }
-        
+
         if let Some(stderr) = child.stderr.take() {
-            let log_clone = captured_log.clone();
-            let buf_clone = captured_stderr.clone();
-            let mode_clone = mode;
-            let redactor_clone = redactor.cloned();
-            threads.push(thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines() {
-                    if let Ok(l) = line {
-                        let l = match &redactor_clone {
-                            Some(redactor) => redactor.redact(&l),
-                            None => l,
-                        };
-
-                        if mode_clone == CaptureMode::Tee {
-                            eprintln!("{}", l);
-                        }
-
-                        let mut g_log = log_clone.lock().unwrap();
-                        g_log.push_str(&l);
-                        g_log.push('\n');
-
-                        if let Some(buf) = &buf_clone {
-                            let mut g_buf = buf.lock().unwrap();
-                            g_buf.push_str(&l);
-                            g_buf.push('\n');
-                        }
-                    }
-                }
-            }));
+            threads.push(pump(
+                stderr,
+                true,
+                mode,
+                captured_log.clone(),
+                captured_stderr.clone(),
+                redactor.cloned(),
+            ));
         }
     }
 
