@@ -9,7 +9,7 @@ use colored::*;
 use std::collections::HashSet;
 use std::time::Duration;
 use rayon::prelude::*;
-use crate::config::PavidiConfig;
+use crate::config::{PavidiConfig, LogStrategy, active_settings};
 use crate::utils::{detect_shell, expand_command, run_shell_command, CaptureMode};
 use crate::logger::write_log;
 use self::task::RunnerTask;
@@ -69,14 +69,8 @@ fn execute_command_list(
     }
 
     // Log configuration
-    let (log_strategy, _) = if let Some(p) = &config.project {
-        (p.log_strategy, p.log_plain)
-    } else if let Some(m) = &config.module {
-        (m.log_strategy, m.log_plain)
-    } else {
-        (None, None)
-    };
-    let log_enabled = log_strategy.unwrap_or(crate::config::LogStrategy::None) != crate::config::LogStrategy::None;
+    let log_strategy = active_settings(config).and_then(|settings| settings.log_strategy);
+    let log_enabled = log_strategy.unwrap_or(LogStrategy::None) != LogStrategy::None;
 
     let capture_mode = if capture_output {
         CaptureMode::Buffer

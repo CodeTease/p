@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use chrono::Local;
 use regex::Regex;
-use crate::config::{PavidiConfig, LogStrategy};
+use crate::config::{PavidiConfig, LogStrategy, active_settings};
 use std::time::Duration;
 use blake3::Hasher;
 
@@ -23,13 +23,9 @@ pub fn write_log(
     env_vars: &HashMap<String, String>
 ) -> Result<Option<PathBuf>> {
     // 1. Determine Strategy
-    let (strategy, log_plain) = if let Some(p) = &config.project {
-        (p.log_strategy, p.log_plain.unwrap_or(true))
-    } else if let Some(m) = &config.module {
-        (m.log_strategy, m.log_plain.unwrap_or(true))
-    } else {
-        (None, true)
-    };
+    let (strategy, log_plain) = active_settings(config)
+        .map(|settings| (settings.log_strategy, settings.log_plain.unwrap_or(true)))
+        .unwrap_or((None, true));
 
     let strategy = strategy.unwrap_or(LogStrategy::None);
 
@@ -114,13 +110,7 @@ pub fn write_log(
     file_content.push_str("============================\n");
 
     // Apply Custom Secret Masking
-    let secret_patterns = if let Some(p) = &config.project {
-        p.secret_patterns.as_ref()
-    } else if let Some(m) = &config.module {
-        m.secret_patterns.as_ref()
-    } else {
-        None
-    };
+    let secret_patterns = active_settings(config).and_then(|settings| settings.secret_patterns.as_ref());
 
     if let Some(patterns) = secret_patterns {
         for pattern in patterns {

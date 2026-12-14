@@ -43,7 +43,7 @@ pub enum LogStrategy {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct ProjectConfig {
+pub struct Settings {
     #[serde(flatten)]
     pub metadata: Metadata,
     pub shell: Option<String>,
@@ -52,14 +52,18 @@ pub struct ProjectConfig {
     pub secret_patterns: Option<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ModuleConfig {
-    #[serde(flatten)]
-    pub metadata: Metadata,
-    pub shell: Option<String>,
-    pub log_strategy: Option<LogStrategy>,
-    pub log_plain: Option<bool>,
-    pub secret_patterns: Option<Vec<String>>,
+pub type ProjectConfig = Settings;
+pub type ModuleConfig = Settings;
+
+/// The active settings section. `[project]` and `[module]` are mutually
+/// exclusive, so at most one of them is ever present after validation.
+pub fn active_settings(config: &PavidiConfig) -> Option<&Settings> {
+    config.project.as_ref().or(config.module.as_ref())
+}
+
+/// Metadata of the active `[project]`/`[module]` section.
+pub fn active_metadata(config: &PavidiConfig) -> Option<&Metadata> {
+    active_settings(config).map(|settings| &settings.metadata)
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -91,33 +95,38 @@ fn merge_configurations(base: &mut PavidiConfig, extension: PavidiConfig) {
     }
 
     // Merge Project Config (Settings only)
-    if let Some(ext_proj) = extension.project {
-        if let Some(base_proj) = &mut base.project {
-            if let Some(s) = ext_proj.shell { base_proj.shell = Some(s); }
-            if let Some(l) = ext_proj.log_strategy { base_proj.log_strategy = Some(l); }
-            if let Some(p) = ext_proj.log_plain { base_proj.log_plain = Some(p); }
-            
-            // Append secret patterns
-            if let Some(ext_patterns) = ext_proj.secret_patterns {
-                let base_patterns = base_proj.secret_patterns.get_or_insert(vec![]);
-                base_patterns.extend(ext_patterns);
-            }
+    if let Some(extension_project) = extension.project {
+        match &mut base.project {
+            Some(base_project) => merge_settings(base_project, extension_project),
+            // Extensions may introduce the section when the base has none.
+            None => base.project = Some(extension_project),
         }
     }
 
     // Merge Module Config (Settings only)
-    if let Some(ext_mod) = extension.module {
-        if let Some(base_mod) = &mut base.module {
-            if let Some(s) = ext_mod.shell { base_mod.shell = Some(s); }
-            if let Some(l) = ext_mod.log_strategy { base_mod.log_strategy = Some(l); }
-            if let Some(p) = ext_mod.log_plain { base_mod.log_plain = Some(p); }
-
-            // Append secret patterns
-            if let Some(ext_patterns) = ext_mod.secret_patterns {
-                let base_patterns = base_mod.secret_patterns.get_or_insert(vec![]);
-                base_patterns.extend(ext_patterns);
-            }
+    if let Some(extension_module) = extension.module {
+        match &mut base.module {
+            Some(base_module) => merge_settings(base_module, extension_module),
+            // Extensions may introduce the section when the base has none.
+            None => base.module = Some(extension_module),
         }
+    }
+}
+
+fn merge_settings(base: &mut Settings, extension: Settings) {
+    if let Some(shell) = extension.shell {
+        base.shell = Some(shell);
+    }
+    if let Some(strategy) = extension.log_strategy {
+        base.log_strategy = Some(strategy);
+    }
+    if let Some(log_plain) = extension.log_plain {
+        base.log_plain = Some(log_plain);
+    }
+    if let Some(extension_patterns) = extension.secret_patterns {
+        base.secret_patterns
+            .get_or_insert_with(Vec::new)
+            .extend(extension_patterns);
     }
 }
 
@@ -141,11 +150,7 @@ fn init_provenance(config: &mut PavidiConfig) {
 }
 
 fn restore_original_metadata(config: &mut PavidiConfig) {
-    config.original_metadata = if let Some(project) = &config.project {
-        Some(project.metadata.clone())
-    } else {
-        config.module.as_ref().map(|module| module.metadata.clone())
-    };
+    config.original_metadata = active_metadata(config).cloned();
 }
 
 fn resolve_capability_paths(config: &mut PavidiConfig, dir: &Path) {
@@ -166,18 +171,12 @@ fn resolve_path(dir: &Path, path: &str) -> String {
 }
 
 fn extension_metadata(config: &PavidiConfig) -> Metadata {
-    if let Some(project) = &config.project {
-        project.metadata.clone()
-    } else if let Some(module) = &config.module {
-        module.metadata.clone()
-    } else {
-        Metadata {
-            name: None,
-            version: None,
-            authors: None,
-            description: None,
-        }
-    }
+    active_metadata(config).cloned().unwrap_or(Metadata {
+        name: None,
+        version: None,
+        authors: None,
+        description: None,
+    })
 }
 
 fn load_extensions(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
