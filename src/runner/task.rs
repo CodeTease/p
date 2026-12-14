@@ -3,6 +3,7 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize, Clone)]
 #[serde(untagged)]
 pub enum RunnerTask {
+
     /// Simple string command
     Single(String),
     /// List of sequential commands
@@ -48,4 +49,14 @@ pub enum RunnerTask {
         #[serde(default)]
         finally: Option<Vec<String>>,
     },
+}
+
+impl RunnerTask {
+    /// Dependencies declared by this task (none for shorthand forms).
+    pub fn dependencies(&self) -> &[String] {
+        match self {
+            RunnerTask::Single(_) | RunnerTask::List(_) => &[],
+            RunnerTask::Full { deps, .. } => deps,
+        }
+    }
 }

@@ -4,7 +4,7 @@ pub mod portable;
 pub mod handler;
 pub mod common;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use colored::*;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -220,8 +220,13 @@ pub fn recursive_runner(
 
     call_stack.push(task_name)?;
 
-    let runner_section = config.runner.as_ref().unwrap();
-    let task = runner_section.get(task_name).expect("Task check passed before");
+    let runner_section = config
+        .runner
+        .as_ref()
+        .context("No [runner] section defined in config")?;
+    let task = runner_section
+        .get(task_name)
+        .with_context(|| format!("Task '{}' not found", task_name))?;
 
     // Destructure task config
     let (mut cmds, deps, parallel_deps, run_if, skip_if, sources, outputs, windows, linux, macos, ignore_failure, timeout_sec, retry, retry_delay, finally_cmds) = match task {

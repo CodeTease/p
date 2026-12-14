@@ -13,6 +13,20 @@ pub fn handle_runner_entry(task_name: String, extra_args: Vec<String>, dry_run: 
         bail!("Task '{}' not found", task_name);
     }
 
+    // Validate the whole dependency graph before executing anything so a typo
+    // fails cleanly instead of panicking halfway through a run.
+    for (name, task) in runner_section {
+        for dependency in task.dependencies() {
+            if !runner_section.contains_key(dependency) {
+                bail!(
+                    "Task '{}' depends on '{}', which was not found",
+                    name,
+                    dependency
+                );
+            }
+        }
+    }
+
     // Dynamic $(...) values have side effects. Only resolve them when a real
     // task run is about to happen; inspection commands and dry runs stay safe.
     if !dry_run {
