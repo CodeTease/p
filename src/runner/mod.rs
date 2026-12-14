@@ -285,7 +285,9 @@ pub fn recursive_runner(
         if dry_run {
             println!("{} [DRY-RUN] Would evaluate skip_if: {}", "::".yellow(), raw_cmd);
         } else {
-            let cmd = expand_command(&raw_cmd, extra_args, &config.env);
+            // Conditions describe the task, not its invocation: user arguments
+            // must never be appended to them.
+            let cmd = expand_command(&raw_cmd, &[], &config.env);
             // Silent execution
             let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 
@@ -308,7 +310,9 @@ pub fn recursive_runner(
         if dry_run {
             println!("{} [DRY-RUN] Would evaluate run_if: {}", "::".yellow(), raw_cmd);
         } else {
-            let cmd = expand_command(&raw_cmd, extra_args, &config.env);
+            // Conditions describe the task, not its invocation: user arguments
+            // must never be appended to them.
+            let cmd = expand_command(&raw_cmd, &[], &config.env);
             // Silent execution
             let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
 
@@ -393,11 +397,13 @@ pub fn recursive_runner(
         if !capture_output {
              info!("{} Running cleanup for: {}", "🧹".magenta(), task_name.bold());
         }
+        // Cleanup commands are internal too; a user path must never be
+        // appended to an rm-like finally command.
         finally_result = execute_command_list(
             task_name,
             f_cmds,
             config,
-            extra_args,
+            &[],
             capture_output,
             dry_run,
             &shell_cmd,
