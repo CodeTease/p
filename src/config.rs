@@ -14,7 +14,6 @@ use crate::utils::{run_shell_command, CaptureMode, detect_shell};
 pub struct PavidiConfig {
     pub project: Option<ProjectConfig>,
     pub module: Option<ModuleConfig>,
-    pub capability: Option<CapabilityConfig>,
     #[serde(default)] 
     pub env: HashMap<String, String>,
     pub runner: Option<HashMap<String, RunnerTask>>,
@@ -70,11 +69,6 @@ pub fn active_metadata(config: &PavidiConfig) -> Option<&Metadata> {
     active_settings(config).map(|settings| &settings.metadata)
 }
 
-#[derive(Debug, Deserialize, Clone)]
-pub struct CapabilityConfig {
-    pub allow_paths: Option<Vec<String>>,
-}
-
 fn merge_configurations(base: &mut PavidiConfig, extension: PavidiConfig) {
     // Merge Env (Overwrite)
     base.env.extend(extension.env);
@@ -83,19 +77,6 @@ fn merge_configurations(base: &mut PavidiConfig, extension: PavidiConfig) {
     if let Some(ext_runner) = extension.runner {
         let base_runner = base.runner.get_or_insert_with(HashMap::new);
         base_runner.extend(ext_runner);
-    }
-
-    // Merge Capability (Allow Paths) - Append unique paths
-    if let Some(ext_cap) = extension.capability {
-        if let Some(ext_paths) = ext_cap.allow_paths {
-            let base_cap = base.capability.get_or_insert(CapabilityConfig { allow_paths: Some(vec![]) });
-            let base_paths = base_cap.allow_paths.get_or_insert(vec![]);
-            for p in ext_paths {
-                if !base_paths.contains(&p) {
-                    base_paths.push(p);
-                }
-            }
-        }
     }
 
     // Merge Project Config (Settings only)
@@ -157,23 +138,6 @@ fn restore_original_metadata(config: &mut PavidiConfig) {
     config.original_metadata = active_metadata(config).cloned();
 }
 
-fn resolve_capability_paths(config: &mut PavidiConfig, dir: &Path) {
-    if let Some(caps) = &mut config.capability {
-        if let Some(paths) = &mut caps.allow_paths {
-            *paths = paths.iter().map(|path| resolve_path(dir, path)).collect();
-        }
-    }
-}
-
-fn resolve_path(dir: &Path, path: &str) -> String {
-    let path = Path::new(path);
-    if path.is_absolute() {
-        path.to_string_lossy().into_owned()
-    } else {
-        dir.join(path).to_string_lossy().into_owned()
-    }
-}
-
 fn extension_metadata(config: &PavidiConfig) -> Metadata {
     active_metadata(config).cloned().unwrap_or(Metadata {
         name: None,
@@ -225,7 +189,6 @@ fn load_extensions(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
                 .push((extension_name.clone(), value.clone()));
         }
 
-        resolve_capability_paths(&mut extension, dir);
         merge_configurations(config, extension);
     }
 
@@ -351,7 +314,6 @@ pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
     let mut config = read_base_config(dir)?;
     init_provenance(&mut config);
     restore_original_metadata(&mut config);
-    resolve_capability_paths(&mut config, dir);
     load_extensions(&mut config, dir)?;
     validate_sections(&config)?;
     load_dotenv(&mut config, dir)?;
