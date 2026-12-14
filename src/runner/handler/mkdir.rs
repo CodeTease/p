@@ -4,7 +4,6 @@ use anyhow::{Result, Context, bail};
 use std::fs;
 
 pub fn handle_mkdir(args: &[String]) -> Result<()> {
-    let mut parents = false;
     let mut paths = Vec::new();
     let mut parsing_flags = true;
 
@@ -16,7 +15,8 @@ pub fn handle_mkdir(args: &[String]) -> Result<()> {
 
         if parsing_flags && arg.starts_with('-') && arg != "-" {
             match arg.as_str() {
-                "-p" | "--parents" => parents = true,
+                // Parents are always created, so -p is an accepted no-op.
+                "-p" | "--parents" => {}
                 other => bail!("mkdir: unsupported flag '{}'", other),
             }
         } else {
@@ -25,13 +25,9 @@ pub fn handle_mkdir(args: &[String]) -> Result<()> {
     }
 
     for path in paths {
-        if parents {
-            fs::create_dir_all(&path)
-                .with_context(|| format!("Failed to create directory (with parents): {}", path))?;
-        } else {
-            fs::create_dir(&path)
-                .with_context(|| format!("Failed to create directory: {}", path))?;
-        }
+        // mkdir is documented as always behaving like `mkdir -p`.
+        fs::create_dir_all(&path)
+            .with_context(|| format!("Failed to create directory: {}", path))?;
     }
     Ok(())
 }
