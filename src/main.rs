@@ -4,6 +4,7 @@ mod runner;
 mod handlers;
 mod utils;
 mod logger;
+mod paths;
 
 use anyhow::Result;
 use clap::Parser;

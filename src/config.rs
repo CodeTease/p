@@ -168,7 +168,7 @@ fn load_extensions(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
         );
         let content =
             fs::read_to_string(&extension_path).context("Failed to read extension config")?;
-        let mut extension: PavidiConfig =
+        let extension: PavidiConfig =
             toml::from_str(&content).context("Failed to parse extension config")?;
 
         let extension_name = extension_path

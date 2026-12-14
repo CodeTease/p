@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use std::env;
-use std::sync::Arc;
 use crate::config::{load_config, resolve_dynamic_env};
 use crate::runner::{recursive_runner, CallStack};
 
@@ -33,10 +32,8 @@ pub fn handle_runner_entry(task_name: String, extra_args: Vec<String>, dry_run: 
         resolve_dynamic_env(&mut config)?;
     }
 
-    // Wrap config in Arc for TaskRunnerAdapter
-    let config_arc = Arc::new(config);
     let mut call_stack = CallStack::new();
 
     // Root task is allowed to print directly to stdout/stderr (capture = false)
-    recursive_runner(&task_name, &config_arc, &mut call_stack, &extra_args, false, dry_run, trace, 0)
+    recursive_runner(&task_name, &config, &mut call_stack, &extra_args, false, dry_run, trace, 0)
 }

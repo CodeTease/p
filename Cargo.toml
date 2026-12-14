@@ -51,8 +51,6 @@ blake3 = "1.8"
 # Regex for Env Var Interpolation
 regex = "1.12"
 
-# Signal Handling
-ctrlc = "3.5"
 chrono = { version = "0.4", features = ["serde"] }
 
 [profile.release]
