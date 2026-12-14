@@ -266,7 +266,12 @@ fn load_dotenv(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
+/// Resolve dynamic `$(...)` environment values by executing their commands.
+///
+/// This has side effects and must only be called when a task is actually about
+/// to run. Inspection commands (`--list`, `--info`, `--env`) and dry runs keep
+/// the raw values untouched.
+pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
     let shell_pref = config
         .project
         .as_ref()
@@ -324,6 +329,5 @@ pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
     load_extensions(&mut config, dir)?;
     validate_sections(&config)?;
     load_dotenv(&mut config, dir)?;
-    resolve_dynamic_env(&mut config)?;
     Ok(config)
 }
