@@ -87,6 +87,36 @@ pub fn resolve_targets(paths: &[String]) -> Result<Vec<(PathBuf, PathBuf)>> {
     Ok(targets)
 }
 
+/// Reject copying a directory into itself (or one of its descendants).
+///
+/// `copy_dir_recursive` would otherwise see the newly created destination
+/// while iterating and recurse until the OS path limit is reached.
+pub fn ensure_destination_outside_source(source: &Path, target: &Path) -> Result<()> {
+    let source_abs = fs::canonicalize(source)
+        .with_context(|| format!("Failed to resolve source: {}", source.display()))?;
+    let target_abs = absolute_path(target)?;
+
+    if target_abs.starts_with(&source_abs) {
+        bail!("Cannot copy '{}' into itself", source.display());
+    }
+
+    Ok(())
+}
+
+fn absolute_path(path: &Path) -> Result<PathBuf> {
+    if path.exists() {
+        return fs::canonicalize(path)
+            .with_context(|| format!("Failed to resolve path: {}", path.display()));
+    }
+
+    let file_name = path.file_name().context("Invalid destination")?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Ok(absolute_path(parent)?.join(file_name))
+}
+
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     if !dst.exists() {
         fs::create_dir_all(dst)?;

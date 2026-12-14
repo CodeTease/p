@@ -3,6 +3,7 @@
 use anyhow::{Result, Context, bail};
 use std::fs;
 use crate::runner::common::copy_dir_recursive;
+use crate::runner::common::ensure_destination_outside_source;
 use crate::runner::common::expand_globs;
 use crate::runner::common::resolve_targets;
 
@@ -36,6 +37,7 @@ pub fn handle_cp(args: &[String]) -> Result<()> {
     for (source, target) in resolve_targets(&paths)? {
         if source.is_dir() {
             if recursive {
+                ensure_destination_outside_source(&source, &target)?;
                 copy_dir_recursive(&source, &target)?;
             } else {
                 bail!(
@@ -44,6 +46,7 @@ pub fn handle_cp(args: &[String]) -> Result<()> {
                 );
             }
         } else {
+            ensure_destination_outside_source(&source, &target)?;
             fs::copy(&source, &target).with_context(|| {
                 format!(
                     "Failed to copy {} to {}",
