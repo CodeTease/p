@@ -4,11 +4,13 @@ use std::env;
 use std::collections::HashSet;
 use crate::config::load_config;
 use crate::cli::Cli;
+use crate::logger::Redactor;
 
 pub fn handle_env(cli: &Cli) -> Result<()> {
     let current_dir = env::current_dir()?;
     // Load config which merges p.toml and .env
     let config = load_config(&current_dir)?;
+    let redactor = Redactor::from_config(&config);
 
     if cli.trace {
         println!("{} Environment Variable Trace:", "🔍".cyan());
@@ -21,7 +23,13 @@ pub fn handle_env(cli: &Cli) -> Result<()> {
             println!("{}:", key.bold());
             for (idx, (source, val)) in history.iter().enumerate() {
                 let prefix = if idx == history.len() - 1 { "└──".green() } else { "├──".blue() };
-                println!("  {} {} = {} ({})", prefix, source, val, if idx == history.len() - 1 { "active".green() } else { "overridden".red().dimmed() });
+                println!(
+                    "  {} {} = {} ({})",
+                    prefix,
+                    source,
+                    redactor.redact_env_value(key, val),
+                    if idx == history.len() - 1 { "active".green() } else { "overridden".red().dimmed() }
+                );
             }
         }
     } else {
@@ -83,11 +91,12 @@ pub fn handle_env(cli: &Cli) -> Result<()> {
             }
 
             for (key, val, is_active) in vars_in_source {
+                let display_value = redactor.redact_env_value(key, val);
                 if is_active {
-                     println!("  {} = {}", key.bold(), val);
+                     println!("  {} = {}", key.bold(), display_value);
                 } else {
                      // Show as overridden
-                     println!("  {} = {} {}", key.dimmed().strikethrough(), val.dimmed().strikethrough(), "(overridden)".red().italic());
+                     println!("  {} = {} {}", key.dimmed().strikethrough(), display_value.dimmed().strikethrough(), "(overridden)".red().italic());
                 }
             }
         }

@@ -318,6 +318,7 @@ pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
                     &format!("env:{}", key),
                     &shell,
                     None,
+                    None,
                 )?;
 
                 if code != 0 {

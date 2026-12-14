@@ -12,6 +12,69 @@ use blake3::Hasher;
 
 static ANSI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
 
+fn is_sensitive_key(key: &str) -> bool {
+    let key = key.to_uppercase();
+    key.contains("KEY") || key.contains("TOKEN") || key.contains("PASS") || key.contains("SECRET")
+}
+
+/// Applies custom secret patterns and sensitive `KEY=value` assignments to
+/// console output before it reaches the terminal or CI log.
+#[derive(Clone)]
+pub struct Redactor {
+    patterns: Vec<Regex>,
+    assignments: Vec<Regex>,
+}
+
+impl Redactor {
+    pub fn from_config(config: &PavidiConfig) -> Self {
+        let patterns = active_settings(config)
+            .map(|settings| settings.compiled_secret_patterns.clone())
+            .unwrap_or_default();
+
+        let assignments = config
+            .env
+            .keys()
+            .filter(|key| is_sensitive_key(key))
+            .filter_map(|key| {
+                Regex::new(&format!(r"(?m)(\b{}\b\s*=\s*)\S+", regex::escape(key))).ok()
+            })
+            .collect();
+
+        Self {
+            patterns,
+            assignments,
+        }
+    }
+
+    pub fn has_redactions(&self) -> bool {
+        !self.patterns.is_empty() || !self.assignments.is_empty()
+    }
+
+    pub fn redact(&self, content: &str) -> String {
+        let mut redacted = content.to_string();
+
+        for assignment in &self.assignments {
+            redacted = assignment
+                .replace_all(&redacted, "${1}[REDACTED]")
+                .to_string();
+        }
+
+        for pattern in &self.patterns {
+            redacted = pattern.replace_all(&redacted, "[REDACTED]").to_string();
+        }
+
+        redacted
+    }
+
+    pub fn redact_env_value(&self, key: &str, value: &str) -> String {
+        if is_sensitive_key(key) {
+            "[REDACTED]".to_string()
+        } else {
+            self.redact(value)
+        }
+    }
+}
+
 pub fn strip_ansi(content: &str) -> String {
     ANSI_RE.replace_all(content, "").to_string()
 }

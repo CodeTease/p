@@ -9,6 +9,7 @@ use std::io::{BufReader, BufRead};
 use regex::Regex;
 use std::thread;
 use std::sync::{Arc, LazyLock, Mutex};
+use crate::logger::Redactor;
 
 static ENV_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)").unwrap()
@@ -211,12 +212,13 @@ pub fn expand_portable_command(
 }
 
 pub fn run_shell_command(
-    cmd_str: &str, 
-    env_vars: &HashMap<String, String>, 
+    cmd_str: &str,
+    env_vars: &HashMap<String, String>,
     mode: CaptureMode,
     task_label: &str,
     shell_cmd: &str,
-    timeout: Option<Duration>
+    timeout: Option<Duration>,
+    redactor: Option<&Redactor>,
 ) -> Result<(i32, String)> {
     let flag = if shell_cmd.contains("cmd") && !shell_cmd.contains("sh") { 
         "/C" 
@@ -257,14 +259,20 @@ pub fn run_shell_command(
             let log_clone = captured_log.clone();
             let buf_clone = captured_stdout.clone();
             let mode_clone = mode;
+            let redactor_clone = redactor.cloned();
             threads.push(thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines() {
                     if let Ok(l) = line {
+                        let l = match &redactor_clone {
+                            Some(redactor) => redactor.redact(&l),
+                            None => l,
+                        };
+
                         if mode_clone == CaptureMode::Tee {
                             println!("{}", l);
                         }
-                        
+
                         let mut g_log = log_clone.lock().unwrap();
                         g_log.push_str(&l);
                         g_log.push('\n');
@@ -283,10 +291,16 @@ pub fn run_shell_command(
             let log_clone = captured_log.clone();
             let buf_clone = captured_stderr.clone();
             let mode_clone = mode;
+            let redactor_clone = redactor.cloned();
             threads.push(thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines() {
                     if let Ok(l) = line {
+                        let l = match &redactor_clone {
+                            Some(redactor) => redactor.redact(&l),
+                            None => l,
+                        };
+
                         if mode_clone == CaptureMode::Tee {
                             eprintln!("{}", l);
                         }

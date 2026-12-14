@@ -13,7 +13,7 @@ use crate::config::{PavidiConfig, LogStrategy, active_settings};
 use crate::utils::{
     detect_shell, expand_portable_command, expand_positional_args, run_shell_command, CaptureMode,
 };
-use crate::logger::write_log;
+use crate::logger::{write_log, Redactor};
 use self::task::RunnerTask;
 use self::cache::{is_up_to_date, save_cache};
 use self::portable::run_portable_command;
@@ -142,6 +142,8 @@ fn execute_command_list(
         return Ok(());
     }
 
+    let redactor = Redactor::from_config(config);
+
     let ExecOpts {
         capture_output,
         dry_run,
@@ -160,12 +162,11 @@ fn execute_command_list(
 
     let capture_mode = if capture_output {
         CaptureMode::Buffer
+    } else if log_enabled || redactor.has_redactions() {
+        // Redaction requires seeing the output before it reaches the terminal.
+        CaptureMode::Tee
     } else {
-        if log_enabled {
-            CaptureMode::Tee
-        } else {
-            CaptureMode::Inherit
-        }
+        CaptureMode::Inherit
     };
 
     let timeout_duration = match timeout_sec {
@@ -179,7 +180,12 @@ fn execute_command_list(
     for cmd in &cmds {
         if trace {
             let indent = "  ".repeat(depth);
-            eprintln!("{} {} [TRACE] Raw command: '{}'", indent, "⚙️".cyan(), cmd);
+            eprintln!(
+                "{} {} [TRACE] Raw command: '{}'",
+                indent,
+                "⚙️".cyan(),
+                redactor.redact(cmd)
+            );
         }
 
         // Shell commands receive only positional-argument expansion; the
@@ -192,19 +198,33 @@ fn execute_command_list(
         } else {
             (expand_positional_args(cmd, extra_args), None)
         };
+        let redacted_cmd = redactor.redact(&final_cmd);
 
         if trace {
             let indent = "  ".repeat(depth);
-            eprintln!("{} {} [TRACE] Expanded command: '{}'", indent, "⚙️".cyan(), final_cmd);
+            eprintln!(
+                "{} {} [TRACE] Expanded command: '{}'",
+                indent,
+                "⚙️".cyan(),
+                redacted_cmd
+            );
         }
 
         if dry_run {
-            println!("{} [DRY-RUN] Executing: {}", "::".yellow(), final_cmd);
+            println!(
+                "{} [DRY-RUN] Executing: {}",
+                "::".yellow(),
+                redacted_cmd
+            );
             continue;
         }
 
         if !capture_output {
-            println!("{} Executing: {}", "::".blue(), final_cmd);
+            println!(
+                "{} Executing: {}",
+                "::".blue(),
+                redacted_cmd
+            );
         }
 
         let mut attempt = 0;
@@ -221,11 +241,19 @@ fn execute_command_list(
             if let Some(args) = &portable_args {
                     if let Err(e) = run_portable_command(args, trace) {
                         execution_failed = true;
-                        execution_error = e.to_string();
+                        execution_error = redactor.redact(&e.to_string());
                         exit_code = 1;
                     }
             } else {
-                let result = run_shell_command(&final_cmd, &config.env, capture_mode, task_name, &shell_cmd, timeout_duration);
+                let result = run_shell_command(
+                    &final_cmd,
+                    &config.env,
+                    capture_mode,
+                    task_name,
+                    &shell_cmd,
+                    timeout_duration,
+                    Some(&redactor),
+                );
                 
                 match result {
                     Ok((code, output)) => {
@@ -237,7 +265,7 @@ fn execute_command_list(
                     },
                     Err(e) => {
                         execution_failed = true;
-                        execution_error = e.to_string();
+                        execution_error = redactor.redact(&e.to_string());
                         exit_code = 1;
                     }
                 }
@@ -251,7 +279,7 @@ fn execute_command_list(
             if !execution_failed {
                 // Success
                 if log_enabled {
-                        if let Ok(Some(path)) = write_log(task_name, &final_cmd, &captured_output, config, start_time.elapsed(), exit_code, &config.env) {
+                        if let Ok(Some(path)) = write_log(task_name, &redacted_cmd, &captured_output, config, start_time.elapsed(), exit_code, &config.env) {
                             println!("{} Log saved: {}", "📝".dimmed(), path.display());
                         }
                 }
@@ -264,7 +292,7 @@ fn execute_command_list(
                     } else {
                         captured_output.clone()
                     };
-                        let _ = write_log(task_name, &final_cmd, &log_content, config, start_time.elapsed(), exit_code, &config.env);
+                        let _ = write_log(task_name, &redacted_cmd, &log_content, config, start_time.elapsed(), exit_code, &config.env);
                 }
 
                 if attempt < retry {
@@ -285,9 +313,9 @@ fn execute_command_list(
                             break;
                     } else {
                             if !execution_error.is_empty() {
-                            bail!("❌ Task '{}' failed at: '{}' -> {}", task_name, final_cmd, execution_error);
+                            bail!("❌ Task '{}' failed at: '{}' -> {}", task_name, redacted_cmd, execution_error);
                             } else {
-                            bail!("❌ Task '{}' failed at: '{}' -> Exit code {}", task_name, final_cmd, exit_code);
+                            bail!("❌ Task '{}' failed at: '{}' -> Exit code {}", task_name, redacted_cmd, exit_code);
                             }
                     }
                 }
@@ -384,20 +412,33 @@ pub fn recursive_runner(
     let shell_pref = config.project.as_ref().and_then(|p| p.shell.as_ref())
         .or(config.module.as_ref().and_then(|m| m.shell.as_ref()));
     let shell_cmd = detect_shell(shell_pref);
+    let redactor = Redactor::from_config(config);
 
     // skip_if
     if let Some(raw_cmd) = skip_if {
         if dry_run {
-            println!("{} [DRY-RUN] Would evaluate skip_if: {}", "::".yellow(), raw_cmd);
+            println!(
+                "{} [DRY-RUN] Would evaluate skip_if: {}",
+                "::".yellow(),
+                redactor.redact(&raw_cmd)
+            );
         } else {
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
             let cmd = expand_positional_args(&raw_cmd, &[]);
             // Silent execution
-            let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
+            let (code, _) = run_shell_command(
+                &cmd,
+                &config.env,
+                CaptureMode::Buffer,
+                task_name,
+                &shell_cmd,
+                None,
+                Some(&redactor),
+            )?;
 
             if trace {
-                 eprintln!("{} [TRACE] skip_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
+                 eprintln!("{} [TRACE] skip_if check: '{}' -> exit code {}", "  ".repeat(depth), redactor.redact(&cmd), code);
             }
 
             if code == 0 {
@@ -413,16 +454,28 @@ pub fn recursive_runner(
     // run_if
     if let Some(raw_cmd) = run_if {
         if dry_run {
-            println!("{} [DRY-RUN] Would evaluate run_if: {}", "::".yellow(), raw_cmd);
+            println!(
+                "{} [DRY-RUN] Would evaluate run_if: {}",
+                "::".yellow(),
+                redactor.redact(&raw_cmd)
+            );
         } else {
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
             let cmd = expand_positional_args(&raw_cmd, &[]);
             // Silent execution
-            let (code, _) = run_shell_command(&cmd, &config.env, CaptureMode::Buffer, task_name, &shell_cmd, None)?;
+            let (code, _) = run_shell_command(
+                &cmd,
+                &config.env,
+                CaptureMode::Buffer,
+                task_name,
+                &shell_cmd,
+                None,
+                Some(&redactor),
+            )?;
 
             if trace {
-                 eprintln!("{} [TRACE] run_if check: '{}' -> exit code {}", "  ".repeat(depth), cmd, code);
+                 eprintln!("{} [TRACE] run_if check: '{}' -> exit code {}", "  ".repeat(depth), redactor.redact(&cmd), code);
             }
 
             if code != 0 {
