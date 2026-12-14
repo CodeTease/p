@@ -49,6 +49,74 @@ impl CallStack {
     }
 }
 
+#[derive(Default)]
+struct TaskSpec {
+    cmds: Vec<String>,
+    deps: Vec<String>,
+    parallel: bool,
+    run_if: Option<String>,
+    skip_if: Option<String>,
+    sources: Option<Vec<String>>,
+    outputs: Option<Vec<String>>,
+    windows: Option<Vec<String>>,
+    linux: Option<Vec<String>>,
+    macos: Option<Vec<String>>,
+    ignore_failure: bool,
+    timeout: Option<u64>,
+    retry: Option<u32>,
+    retry_delay: Option<u64>,
+    finally: Option<Vec<String>>,
+}
+
+impl From<&RunnerTask> for TaskSpec {
+    fn from(task: &RunnerTask) -> Self {
+        match task {
+            RunnerTask::Single(command) => TaskSpec {
+                cmds: vec![command.clone()],
+                ..TaskSpec::default()
+            },
+            RunnerTask::List(commands) => TaskSpec {
+                cmds: commands.clone(),
+                ..TaskSpec::default()
+            },
+            RunnerTask::Full {
+                cmds,
+                deps,
+                parallel,
+                run_if,
+                skip_if,
+                sources,
+                outputs,
+                windows,
+                linux,
+                macos,
+                ignore_failure,
+                retry,
+                retry_delay,
+                timeout,
+                finally,
+                ..
+            } => TaskSpec {
+                cmds: cmds.clone(),
+                deps: deps.clone(),
+                parallel: *parallel,
+                run_if: run_if.clone(),
+                skip_if: skip_if.clone(),
+                sources: sources.clone(),
+                outputs: outputs.clone(),
+                windows: windows.clone(),
+                linux: linux.clone(),
+                macos: macos.clone(),
+                ignore_failure: *ignore_failure,
+                timeout: *timeout,
+                retry: *retry,
+                retry_delay: *retry_delay,
+                finally: finally.clone(),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ExecOpts<'a> {
     capture_output: bool,
@@ -245,13 +313,23 @@ pub fn recursive_runner(
         .get(task_name)
         .with_context(|| format!("Task '{}' not found", task_name))?;
 
-    // Destructure task config
-    let (mut cmds, deps, parallel_deps, run_if, skip_if, sources, outputs, windows, linux, macos, ignore_failure, timeout_sec, retry, retry_delay, finally_cmds) = match task {
-        RunnerTask::Single(cmd) => (vec![cmd.clone()], vec![], false, None, None, None, None, None, None, None, false, None, None, None, None),
-        RunnerTask::List(cmds) => (cmds.clone(), vec![], false, None, None, None, None, None, None, None, false, None, None, None, None),
-        RunnerTask::Full { cmds, deps, parallel, run_if, skip_if, sources, outputs, windows, linux, macos, ignore_failure, timeout, retry, retry_delay, finally, .. } => 
-            (cmds.clone(), deps.clone(), *parallel, run_if.clone(), skip_if.clone(), sources.clone(), outputs.clone(), windows.clone(), linux.clone(), macos.clone(), *ignore_failure, *timeout, *retry, *retry_delay, finally.clone()),
-    };
+    let TaskSpec {
+        cmds,
+        deps,
+        parallel: parallel_deps,
+        run_if,
+        skip_if,
+        sources,
+        outputs,
+        windows,
+        linux,
+        macos,
+        ignore_failure,
+        timeout: timeout_sec,
+        retry,
+        retry_delay,
+        finally: finally_cmds,
+    } = TaskSpec::from(task);
 
     // 1. Run Dependencies
     if !deps.is_empty() {
