@@ -1,6 +1,6 @@
 # Package Registry Setup Guide
 
-`p` version `0.2.0`
+`p` version `0.3.0`
 
 This project automatically publishes packages to [Cloudsmith](https://cloudsmith.io/~codetease/tools/). 
 To easily install `p` and receive future updates naturally through your system's package manager, run the relevant setup script for your environment.
@@ -31,8 +31,8 @@ apk add p
 ### Arch Linux (PKGBUILD)
 You can build and install the package using the provided `PKGBUILD` artifact from GitHub Releases.
 ```bash
-curl -LO https://github.com/CodeTease/p/releases/download/v0.2.0/p-0.2.0-archlinux-pkgbuild.tar.gz
-tar -xzf p-0.2.0-archlinux-pkgbuild.tar.gz
+curl -LO https://github.com/CodeTease/p/releases/download/v0.3.0/p-0.3.0-archlinux-pkgbuild.tar.gz
+tar -xzf p-0.3.0-archlinux-pkgbuild.tar.gz
 makepkg -si
 ```
 
