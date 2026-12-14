@@ -9,7 +9,11 @@ use std::time::Duration;
 use std::io::{BufReader, BufRead};
 use regex::Regex;
 use std::thread;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+
+static ENV_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)").unwrap()
+});
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CaptureMode {
@@ -176,9 +180,8 @@ fn escape_for_double_quotes(value: &str) -> String {
 /// environment values are applied. The result is never re-split, which keeps
 /// spaces and metacharacters inside a single argument.
 pub fn interpolate_env_token(token: &str, env_vars: &HashMap<String, String>) -> String {
-    let re = Regex::new(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)").unwrap();
-
-    re.replace_all(token, |caps: &regex::Captures| {
+    ENV_RE
+        .replace_all(token, |caps: &regex::Captures| {
         let key = caps
             .get(1)
             .or_else(|| caps.get(2))

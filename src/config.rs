@@ -4,6 +4,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::env;
 use crate::runner::task::RunnerTask;
 use regex::Regex;
@@ -50,6 +51,9 @@ pub struct Settings {
     pub log_strategy: Option<LogStrategy>,
     pub log_plain: Option<bool>,
     pub secret_patterns: Option<Vec<String>>,
+
+    #[serde(skip)]
+    pub compiled_secret_patterns: Vec<Regex>,
 }
 
 pub type ProjectConfig = Settings;
@@ -266,6 +270,28 @@ fn load_dotenv(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+static DYNAMIC_ENV_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\$\((.*)\)$").unwrap());
+
+fn compile_secret_patterns(config: &mut PavidiConfig) {
+    let Some(settings) = config.project.as_mut().or(config.module.as_mut()) else {
+        return;
+    };
+
+    settings.compiled_secret_patterns = settings
+        .secret_patterns
+        .iter()
+        .flatten()
+        .filter_map(|pattern| match Regex::new(pattern) {
+            Ok(regex) => Some(regex),
+            Err(error) => {
+                eprintln!("⚠️ Ignoring invalid secret pattern '{}': {}", pattern, error);
+                None
+            }
+        })
+        .collect();
+}
+
 /// Resolve dynamic `$(...)` environment values by executing their commands.
 ///
 /// This has side effects and must only be called when a task is actually about
@@ -279,11 +305,10 @@ pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
         .or(config.module.as_ref().and_then(|module| module.shell.as_ref()));
     let shell = detect_shell(shell_pref);
 
-    let re = Regex::new(r"^\$\((.*)\)$").unwrap();
     let mut updates = HashMap::new();
 
     for (key, value) in &config.env {
-        if let Some(captures) = re.captures(value) {
+        if let Some(captures) = DYNAMIC_ENV_RE.captures(value) {
             let command = captures.get(1).map(|m| m.as_str()).unwrap_or("");
             if !command.trim().is_empty() {
                 let (code, output) = run_shell_command(
@@ -329,5 +354,6 @@ pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
     load_extensions(&mut config, dir)?;
     validate_sections(&config)?;
     load_dotenv(&mut config, dir)?;
+    compile_secret_patterns(&mut config);
     Ok(config)
 }

@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use chrono::Local;
 use regex::Regex;
 use crate::config::{PavidiConfig, LogStrategy, active_settings};
+use std::sync::LazyLock;
 use std::time::Duration;
 use blake3::Hasher;
 
+static ANSI_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+
 pub fn strip_ansi(content: &str) -> String {
-    let re = Regex::new(r"\x1b\[[0-9;]*m").unwrap();
-    re.replace_all(content, "").to_string()
+    ANSI_RE.replace_all(content, "").to_string()
 }
 
 pub fn write_log(
@@ -110,19 +112,12 @@ pub fn write_log(
     file_content.push_str("============================\n");
 
     // Apply Custom Secret Masking
-    let secret_patterns = active_settings(config).and_then(|settings| settings.secret_patterns.as_ref());
+    let secret_patterns = active_settings(config)
+        .map(|settings| settings.compiled_secret_patterns.as_slice())
+        .unwrap_or(&[]);
 
-    if let Some(patterns) = secret_patterns {
-        for pattern in patterns {
-            match Regex::new(pattern) {
-                Ok(re) => {
-                    file_content = re.replace_all(&file_content, "[REDACTED]").to_string();
-                },
-                Err(_) => {
-                    // Ignore invalid regex patterns as per requirements
-                }
-            }
-        }
+    for pattern in secret_patterns {
+        file_content = pattern.replace_all(&file_content, "[REDACTED]").to_string();
     }
 
     fs::write(&log_path, file_content).context("Failed to write log file")?;
