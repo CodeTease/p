@@ -49,24 +49,41 @@ impl CallStack {
     }
 }
 
-fn execute_command_list(
-    task_name: &str,
-    mut cmds: Vec<String>,
-    config: &PavidiConfig,
-    extra_args: &[String],
+#[derive(Clone, Copy)]
+struct ExecOpts<'a> {
     capture_output: bool,
     dry_run: bool,
-    shell_cmd: &str,
-    timeout_sec: Option<u64>,
+    shell: &'a str,
+    timeout: Option<u64>,
     retry: u32,
     retry_delay: u64,
     ignore_failure: bool,
     trace: bool,
     depth: usize,
+}
+
+fn execute_command_list(
+    task_name: &str,
+    cmds: Vec<String>,
+    config: &PavidiConfig,
+    extra_args: &[String],
+    opts: &ExecOpts<'_>,
 ) -> Result<()> {
     if cmds.is_empty() {
         return Ok(());
     }
+
+    let ExecOpts {
+        capture_output,
+        dry_run,
+        shell: shell_cmd,
+        timeout: timeout_sec,
+        retry,
+        retry_delay,
+        ignore_failure,
+        trace,
+        depth,
+    } = *opts;
 
     // Log configuration
     let log_strategy = active_settings(config).and_then(|settings| settings.log_strategy);
@@ -90,7 +107,7 @@ fn execute_command_list(
 
     let retry_delay_duration = Duration::from_secs(retry_delay);
 
-    for cmd in &mut cmds {
+    for cmd in &cmds {
         if trace {
             let indent = "  ".repeat(depth);
             eprintln!("{} {} [TRACE] Raw command: '{}'", indent, "⚙️".cyan(), cmd);
@@ -375,21 +392,19 @@ pub fn recursive_runner(
         info!("{} Running task: {}", "⚡".yellow(), task_name.bold());
     }
 
-    let main_result = execute_command_list(
-        task_name,
-        cmds.clone(),
-        config,
-        extra_args,
+    let exec_opts = ExecOpts {
         capture_output,
         dry_run,
-        &shell_cmd,
-        timeout_sec,
-        retry.unwrap_or(0),
-        retry_delay.unwrap_or(0),
+        shell: &shell_cmd,
+        timeout: timeout_sec,
+        retry: retry.unwrap_or(0),
+        retry_delay: retry_delay.unwrap_or(0),
         ignore_failure,
         trace,
-        depth
-    );
+        depth,
+    };
+
+    let main_result = execute_command_list(task_name, cmds.clone(), config, extra_args, &exec_opts);
 
     // 5. Execute Finally Commands
     let mut finally_result = Ok(());
@@ -397,23 +412,15 @@ pub fn recursive_runner(
         if !capture_output {
              info!("{} Running cleanup for: {}", "🧹".magenta(), task_name.bold());
         }
+        let finally_opts = ExecOpts {
+            retry: 0,
+            retry_delay: 0,
+            ignore_failure: false,
+            ..exec_opts
+        };
         // Cleanup commands are internal too; a user path must never be
         // appended to an rm-like finally command.
-        finally_result = execute_command_list(
-            task_name,
-            f_cmds,
-            config,
-            &[],
-            capture_output,
-            dry_run,
-            &shell_cmd,
-            timeout_sec,
-            0, 
-            0,
-            false,
-            trace,
-            depth
-        );
+        finally_result = execute_command_list(task_name, f_cmds, config, &[], &finally_opts);
     }
     
     call_stack.pop(task_name);
