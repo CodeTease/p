@@ -58,10 +58,8 @@ pub fn handle_env(cli: &Cli) -> Result<()> {
         let mut other_sources = Vec::new();
         for history in config.env_provenance.values() {
             for (source, _) in history {
-                if !seen_sources.contains(source) {
-                    if seen_sources.insert(source.clone()) {
-                        other_sources.push(source.clone());
-                    }
+                if seen_sources.insert(source.clone()) {
+                    other_sources.push(source.clone());
                 }
             }
         }

@@ -143,11 +143,11 @@ fn substitute_positional(
             end += 1;
         }
         let digits: String = chars[start + 1..end].iter().collect();
-        if let Ok(position) = digits.parse::<usize>() {
-            if position >= 1 && position <= args.len() {
-                push_argument(&args[position - 1], context, output);
-                return Some((end, true));
-            }
+        if let Ok(position) = digits.parse::<usize>()
+            && (1..=args.len()).contains(&position)
+        {
+            push_argument(&args[position - 1], context, output);
+            return Some((end, true));
         }
         // $0, or a position beyond the supplied arguments: leave it literal.
         return None;

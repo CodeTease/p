@@ -2,6 +2,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(untagged)]
+// The Full variant is intentionally large; shrinking it would complicate the
+// TOML-facing shape and every consumer for no practical gain.
+#[allow(clippy::large_enum_variant)]
 pub enum RunnerTask {
 
     /// Simple string command

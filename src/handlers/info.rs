@@ -25,7 +25,7 @@ pub fn handle_info() -> Result<()> {
                  } else if original.is_some() {
                      print!(" {} (new)", "(added)".green().italic());
                  }
-                 println!("");
+                 println!();
             }
         };
 
@@ -33,20 +33,18 @@ pub fn handle_info() -> Result<()> {
         print_diff("Version", &meta.version, original.and_then(|m| m.version.as_ref()));
         print_diff("Description", &meta.description, original.and_then(|m| m.description.as_ref()));
         
-        if let Some(authors) = &meta.authors {
-            if !authors.is_empty() {
+        if let Some(authors) = &meta.authors
+            && !authors.is_empty()
+        {
                 print!("{}: {}", "Authors".cyan(), authors.join(", "));
                  // Check if modified
                  let orig_authors = original.and_then(|m| m.authors.as_ref());
-                 if let Some(orig) = orig_authors {
-                     if authors != orig {
-                         print!(" {}", "(modified)".yellow().italic());
-                     }
-                 } else if original.is_some() {
-                     print!(" {}", "(new)".green().italic());
+                 match orig_authors {
+                     Some(orig) if authors != orig => print!(" {}", "(modified)".yellow().italic()),
+                     None if original.is_some() => print!(" {}", "(new)".green().italic()),
+                     _ => {}
                  }
-                 println!("");
-            }
+                 println!();
         }
     } else {
         println!("{}", "No project/module metadata found.".yellow());
@@ -62,7 +60,7 @@ pub fn handle_info() -> Result<()> {
              if let Some(desc) = &meta.description {
                  print!(": {}", desc.dimmed());
              }
-             println!("");
+             println!();
         }
     } else {
         println!("{}", "  (none)".dimmed());

@@ -250,7 +250,7 @@ fn execute_command_list(
                     &config.env,
                     capture_mode,
                     task_name,
-                    &shell_cmd,
+                    shell_cmd,
                     timeout_duration,
                     Some(&redactor),
                 );
@@ -278,10 +278,18 @@ fn execute_command_list(
             
             if !execution_failed {
                 // Success
-                if log_enabled {
-                        if let Ok(Some(path)) = write_log(task_name, &redacted_cmd, &captured_output, config, start_time.elapsed(), exit_code, &config.env) {
-                            println!("{} Log saved: {}", "📝".dimmed(), path.display());
-                        }
+                if log_enabled
+                    && let Ok(Some(path)) = write_log(
+                        task_name,
+                        &redacted_cmd,
+                        &captured_output,
+                        config,
+                        start_time.elapsed(),
+                        exit_code,
+                        &config.env,
+                    )
+                {
+                    println!("{} Log saved: {}", "📝".dimmed(), path.display());
                 }
                 break;
             } else {
@@ -531,16 +539,15 @@ pub fn recursive_runner(
 
     // 4. Check Conditional Execution (Cache Check). A preview never consults
     // or writes the cache, so it always shows what would run.
-    if !dry_run {
-        if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
-            if is_up_to_date(task_name, srcs, outs, &config.env, &cmds, extra_args, trace)? {
-                if !capture_output {
-                    println!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
-                }
-                call_stack.pop(task_name);
-                return Ok(());
-            }
+    if !dry_run
+        && let (Some(srcs), Some(outs)) = (&sources, &outputs)
+        && is_up_to_date(task_name, srcs, outs, &config.env, &cmds, extra_args, trace)?
+    {
+        if !capture_output {
+            println!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
         }
+        call_stack.pop(task_name);
+        return Ok(());
     }
 
     // 5. Execute Main Commands
@@ -588,10 +595,10 @@ pub fn recursive_runner(
         (Ok(_), Ok(_)) => {
             // Success: update the cache only for a real execution. A dry run
             // must never make the next real run skip.
-            if !dry_run {
-                if let (Some(srcs), Some(_)) = (&sources, &outputs) {
-                     save_cache(task_name, srcs, &config.env, &cmds, extra_args)?;
-                }
+            if !dry_run
+                && let (Some(srcs), Some(_)) = (&sources, &outputs)
+            {
+                save_cache(task_name, srcs, &config.env, &cmds, extra_args)?;
             }
             if trace {
                  eprintln!("{} [TRACE] Exiting task: {} (Duration: {:.2?})", "  ".repeat(depth), task_name.bold(), task_start.elapsed());

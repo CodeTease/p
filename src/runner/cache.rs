@@ -112,15 +112,10 @@ pub fn is_up_to_date(
         let mut found_any = false;
         let paths = glob::glob(pattern).context("Failed to glob output")?;
         
-        for entry in paths {
-            match entry {
-                Ok(path) => {
-                     // Check if it exists (it should, glob returns existing files)
-                     if path.exists() {
-                         found_any = true;
-                     }
-                },
-                Err(_) => {} // skip error?
+        // Check if it exists (it should, glob returns existing files).
+        for path in paths.flatten() {
+            if path.exists() {
+                found_any = true;
             }
         }
         
