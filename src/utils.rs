@@ -25,34 +25,149 @@ pub enum CaptureMode {
 /// correct quoting rules. Fallback for args: when no placeholders are found,
 /// append the arguments to the end.
 pub fn expand_positional_args(cmd_template: &str, args: &[String]) -> String {
-    let mut expanded = cmd_template.to_string();
+    let chars: Vec<char> = cmd_template.chars().collect();
+    let mut expanded = String::with_capacity(cmd_template.len());
     let mut replaced_args = false;
+    let mut quote: Option<char> = None;
+    let mut index = 0;
 
-    // 0. Argument Splat ($@)
-    // If the command contains $@, replace it with all arguments joined by space
-    if expanded.contains("$@") {
-        expanded = expanded.replace("$@", &args.join(" "));
-        replaced_args = true;
-    }
+    while index < chars.len() {
+        let ch = chars[index];
 
-    // 1. Argument Substitution ($1, $2...)
-    if !args.is_empty() {
-        for (i, arg) in args.iter().enumerate() {
-            let placeholder = format!("${}", i + 1);
-            if expanded.contains(&placeholder) {
-                expanded = expanded.replace(&placeholder, arg);
-                replaced_args = true;
+        match quote {
+            Some('\'') => {
+                expanded.push(ch);
+                if ch == '\'' {
+                    quote = None;
+                }
+                index += 1;
+            }
+            Some('"') => {
+                if ch == '\\' && index + 1 < chars.len() {
+                    expanded.push(ch);
+                    expanded.push(chars[index + 1]);
+                    index += 2;
+                } else if ch == '"' {
+                    quote = None;
+                    expanded.push(ch);
+                    index += 1;
+                } else if ch == '$' {
+                    if let Some((next, replaced)) =
+                        substitute_positional(&chars, index, args, QuoteContext::Double, &mut expanded)
+                    {
+                        replaced_args |= replaced;
+                        index = next;
+                    } else {
+                        expanded.push(ch);
+                        index += 1;
+                    }
+                } else {
+                    expanded.push(ch);
+                    index += 1;
+                }
+            }
+            _ => {
+                if ch == '\'' || ch == '"' {
+                    quote = Some(ch);
+                    expanded.push(ch);
+                    index += 1;
+                } else if ch == '\\' && index + 1 < chars.len() {
+                    expanded.push(ch);
+                    expanded.push(chars[index + 1]);
+                    index += 2;
+                } else if ch == '$' {
+                    if let Some((next, replaced)) =
+                        substitute_positional(&chars, index, args, QuoteContext::None, &mut expanded)
+                    {
+                        replaced_args |= replaced;
+                        index = next;
+                    } else {
+                        expanded.push(ch);
+                        index += 1;
+                    }
+                } else {
+                    expanded.push(ch);
+                    index += 1;
+                }
             }
         }
+    }
 
-        // Backward Compatibility: Append if no placeholders used (neither $@ nor $N)
-        if !replaced_args {
+    // Backward Compatibility: append when no placeholder was used. Arguments
+    // are shell-quoted so each one remains a single word.
+    if !replaced_args {
+        for arg in args {
             expanded.push(' ');
-            expanded.push_str(&args.join(" "));
+            expanded.push_str(&shell_words::quote(arg));
         }
     }
 
     expanded
+}
+
+#[derive(Clone, Copy)]
+enum QuoteContext {
+    None,
+    Double,
+}
+
+/// Try to substitute `$N` or `$@` starting at `start` (which points to `$`).
+/// Returns the next index and whether a substitution happened.
+fn substitute_positional(
+    chars: &[char],
+    start: usize,
+    args: &[String],
+    context: QuoteContext,
+    output: &mut String,
+) -> Option<(usize, bool)> {
+    let next = *chars.get(start + 1)?;
+
+    if next == '@' {
+        for (index, arg) in args.iter().enumerate() {
+            if index > 0 {
+                output.push(' ');
+            }
+            push_argument(arg, context, output);
+        }
+        return Some((start + 2, true));
+    }
+
+    if next.is_ascii_digit() {
+        // Match digits greedily so $10 means the tenth argument, not $1 + "0".
+        let mut end = start + 1;
+        while end < chars.len() && chars[end].is_ascii_digit() {
+            end += 1;
+        }
+        let digits: String = chars[start + 1..end].iter().collect();
+        if let Ok(position) = digits.parse::<usize>() {
+            if position >= 1 && position <= args.len() {
+                push_argument(&args[position - 1], context, output);
+                return Some((end, true));
+            }
+        }
+        // $0, or a position beyond the supplied arguments: leave it literal.
+        return None;
+    }
+
+    None
+}
+
+fn push_argument(arg: &str, context: QuoteContext, output: &mut String) {
+    match context {
+        QuoteContext::None => output.push_str(&shell_words::quote(arg)),
+        QuoteContext::Double => output.push_str(&escape_for_double_quotes(arg)),
+    }
+}
+
+fn escape_for_double_quotes(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '"' | '$' | '`') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 /// Expand `${VAR}`/`$VAR` inside one already-split portable argument.
@@ -303,6 +418,41 @@ mod tests {
         let expanded = expand_positional_args(cmd, &args);
         assert_eq!(expanded, "echo hello");
         // Should NOT be "echo hello hello"
+    }
+
+    #[test]
+    fn test_positional_does_not_rewrite_single_quoted_shell_syntax() {
+        let expanded = expand_positional_args("awk '{print $1}'", &["f.txt".to_string()]);
+        assert_eq!(expanded, "awk '{print $1}' f.txt");
+    }
+
+    #[test]
+    fn test_positional_matches_multi_digit_indices_greedily() {
+        let args: Vec<String> = (1..=10).map(|index| format!("arg{}", index)).collect();
+        let expanded = expand_positional_args("echo $10", &args);
+        assert_eq!(expanded, "echo arg10");
+    }
+
+    #[test]
+    fn test_positional_splat_inside_single_quotes_is_not_expanded() {
+        let expanded = expand_positional_args("echo '$@'", &["arg one".to_string()]);
+        assert_eq!(expanded, "echo '$@' 'arg one'");
+    }
+
+    #[test]
+    fn test_positional_inside_double_quotes_keeps_one_word() {
+        let expanded = expand_positional_args(r#"echo "$1""#, &["a b".to_string()]);
+        assert_eq!(expanded, r#"echo "a b""#);
+        let words = shell_words::split(&expanded).unwrap();
+        assert_eq!(words, vec!["echo", "a b"]);
+    }
+
+    #[test]
+    fn test_positional_outside_quotes_is_shell_quoted() {
+        let expanded = expand_positional_args("echo $1", &["a b".to_string()]);
+        assert_eq!(expanded, "echo 'a b'");
+        let words = shell_words::split(&expanded).unwrap();
+        assert_eq!(words, vec!["echo", "a b"]);
     }
 
     #[test]
