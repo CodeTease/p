@@ -459,6 +459,7 @@ dependencies = [
  "dotenvy",
  "env_logger",
  "glob",
+ "libc",
  "log",
  "rayon",
  "regex",

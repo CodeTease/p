@@ -53,6 +53,9 @@ regex = "1.12"
 
 chrono = { version = "0.4", features = ["serde"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 strip = true
 opt-level = 3

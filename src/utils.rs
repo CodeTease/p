@@ -269,7 +269,16 @@ pub fn run_shell_command(
     command.arg(flag)
            .arg(cmd_str)
            .envs(env_vars)
-           .stdin(Stdio::inherit()); 
+           .stdin(Stdio::inherit());
+
+    // Put the shell in its own process group so a timeout can terminate the
+    // shell and any children it spawned instead of leaving them holding the
+    // pipe open after the parent has been killed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
 
     match mode {
         CaptureMode::Inherit => {
@@ -322,8 +331,26 @@ pub fn run_shell_command(
             match child.wait_timeout(t).context("Failed to wait on child")? {
                 Some(status) => status,
                 None => {
+                    #[cfg(unix)]
+                    {
+                        // Negative pid targets the whole process group.
+                        unsafe {
+                            libc::kill(-(child.id() as i32), libc::SIGKILL);
+                        }
+                    }
                     let _ = child.kill();
                     child.wait().context("Failed to wait on killed child")?;
+
+                    // With the group terminated the readers reach EOF; join so
+                    // no thread keeps writing to the terminal after the task
+                    // reports a timeout.
+                    #[cfg(unix)]
+                    for thread in threads {
+                        let _ = thread.join();
+                    }
+                    #[cfg(not(unix))]
+                    drop(threads);
+
                     bail!("Execution timed out after {:?}", t);
                 }
             }
