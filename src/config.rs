@@ -121,164 +121,210 @@ fn merge_configurations(base: &mut PavidiConfig, extension: PavidiConfig) {
     }
 }
 
-pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
+fn read_base_config(dir: &Path) -> Result<PavidiConfig> {
     let config_path = dir.join("p.toml");
     if !config_path.exists() {
         bail!("❌ Critical: 'p.toml' not found in {:?}.", dir);
     }
     let content = fs::read_to_string(&config_path).context("Failed to read p.toml")?;
-    
-    // 1. Parse p.toml (Base Layer)
-    let mut config: PavidiConfig = toml::from_str(&content).context("Failed to parse p.toml")?;
+    toml::from_str(&content).context("Failed to parse p.toml")
+}
 
-    // Initialize provenance tracking
+fn init_provenance(config: &mut PavidiConfig) {
     config.env_provenance = HashMap::new();
-    for (k, v) in &config.env {
-        config.env_provenance.insert(k.clone(), vec![("p.toml".to_string(), v.clone())]);
+    for (key, value) in &config.env {
+        config
+            .env_provenance
+            .insert(key.clone(), vec![("p.toml".to_string(), value.clone())]);
     }
-
-    // Capture original metadata
-    if let Some(p) = &config.project {
-        config.original_metadata = Some(p.metadata.clone());
-    } else if let Some(m) = &config.module {
-        config.original_metadata = Some(m.metadata.clone());
-    }
-    
     config.extensions_applied = Vec::new();
+}
 
-    // Resolve relative paths in capabilities
+fn restore_original_metadata(config: &mut PavidiConfig) {
+    config.original_metadata = if let Some(project) = &config.project {
+        Some(project.metadata.clone())
+    } else {
+        config.module.as_ref().map(|module| module.metadata.clone())
+    };
+}
+
+fn resolve_capability_paths(config: &mut PavidiConfig, dir: &Path) {
     if let Some(caps) = &mut config.capability {
         if let Some(paths) = &mut caps.allow_paths {
-            let resolved: Vec<String> = paths.iter().map(|p| {
-                let path = Path::new(p);
-                if path.is_absolute() {
-                    p.clone()
-                } else {
-                    dir.join(p).to_string_lossy().into_owned()
-                }
-            }).collect();
-            *paths = resolved;
+            *paths = paths.iter().map(|path| resolve_path(dir, path)).collect();
         }
     }
+}
 
-    // 1.5 Load Extensions (p.*.toml)
+fn resolve_path(dir: &Path, path: &str) -> String {
+    let path = Path::new(path);
+    if path.is_absolute() {
+        path.to_string_lossy().into_owned()
+    } else {
+        dir.join(path).to_string_lossy().into_owned()
+    }
+}
+
+fn extension_metadata(config: &PavidiConfig) -> Metadata {
+    if let Some(project) = &config.project {
+        project.metadata.clone()
+    } else if let Some(module) = &config.module {
+        module.metadata.clone()
+    } else {
+        Metadata {
+            name: None,
+            version: None,
+            authors: None,
+            description: None,
+        }
+    }
+}
+
+fn load_extensions(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
     let pattern = dir.join("p.*.toml");
-    let pattern_str = pattern.to_str().ok_or_else(|| anyhow::anyhow!("Invalid path pattern"))?;
-    
+    let pattern_str = pattern
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("Invalid path pattern"))?;
+
     let mut extension_files: Vec<PathBuf> = glob::glob(pattern_str)?
         .filter_map(Result::ok)
         .collect();
-    
+
     // Sort alphabetically to ensure deterministic order
     extension_files.sort();
 
-    for ext_path in extension_files {
-        eprintln!("{} Loading extension config: {}", "➕".blue(), ext_path.file_name().unwrap().to_string_lossy());
-        let ext_content = fs::read_to_string(&ext_path).context("Failed to read extension config")?;
-        let mut ext_config: PavidiConfig = toml::from_str(&ext_content).context("Failed to parse extension config")?;
+    for extension_path in extension_files {
+        eprintln!(
+            "{} Loading extension config: {}",
+            "➕".blue(),
+            extension_path.file_name().unwrap().to_string_lossy()
+        );
+        let content =
+            fs::read_to_string(&extension_path).context("Failed to read extension config")?;
+        let mut extension: PavidiConfig =
+            toml::from_str(&content).context("Failed to parse extension config")?;
 
-        let ext_name = ext_path.file_name().unwrap().to_string_lossy().to_string();
+        let extension_name = extension_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
 
-        // Capture extension metadata
-        let meta = if let Some(p) = &ext_config.project {
-            p.metadata.clone()
-        } else if let Some(m) = &ext_config.module {
-            m.metadata.clone()
-        } else {
-            Metadata { name: None, version: None, authors: None, description: None }
-        };
-        config.extensions_applied.push((ext_name.clone(), meta));
+        config
+            .extensions_applied
+            .push((extension_name.clone(), extension_metadata(&extension)));
 
-        // Update provenance for vars in extension
-        for (k, v) in &ext_config.env {
-            config.env_provenance.entry(k.clone()).or_default().push((ext_name.clone(), v.clone()));
+        for (key, value) in &extension.env {
+            config
+                .env_provenance
+                .entry(key.clone())
+                .or_default()
+                .push((extension_name.clone(), value.clone()));
         }
 
-        // Resolve relative paths in extension capability BEFORE merging
-        if let Some(caps) = &mut ext_config.capability {
-             if let Some(paths) = &mut caps.allow_paths {
-                let resolved: Vec<String> = paths.iter().map(|p| {
-                    let path = Path::new(p);
-                    if path.is_absolute() {
-                        p.clone()
-                    } else {
-                        // Resolve relative to the directory
-                        dir.join(p).to_string_lossy().into_owned()
-                    }
-                }).collect();
-                *paths = resolved;
-            }
-        }
-
-        merge_configurations(&mut config, ext_config);
+        resolve_capability_paths(&mut extension, dir);
+        merge_configurations(config, extension);
     }
 
-    // Validation: Exclusive Project vs Module
+    Ok(())
+}
+
+fn validate_sections(config: &PavidiConfig) -> Result<()> {
     if config.project.is_some() && config.module.is_some() {
         bail!("❌ Configuration Error: 'p.toml' cannot contain both [project] and [module] sections. Please use only one.");
     }
+    Ok(())
+}
 
-    // 2. Load .env using dotenvy (Override Layer)
-    // Determines filename: .env or .env.prod based on P_ENV
+fn load_dotenv(config: &mut PavidiConfig, dir: &Path) -> Result<()> {
     let env_filename = env::var("P_ENV")
-        .map(|v| format!(".env.{}", v))
+        .map(|value| format!(".env.{}", value))
         .unwrap_or_else(|_| ".env".to_string());
-    
     let env_path = dir.join(&env_filename);
 
     if env_path.exists() {
-        eprintln!("{} Loading environment from: {}", "🌿".green(), env_filename.bold());
-        
+        eprintln!(
+            "{} Loading environment from: {}",
+            "🌿".green(),
+            env_filename.bold()
+        );
+
         // We use from_path_iter to get the vars as a Map, NOT setting them globally yet.
         // This keeps the separation clean until execution.
         for item in dotenvy::from_path_iter(&env_path)? {
-            let (key, val) = item?;
-            
-            // Track provenance
-            config.env_provenance.entry(key.clone()).or_default().push((env_filename.clone(), val.clone()));
-            
+            let (key, value) = item?;
+            config
+                .env_provenance
+                .entry(key.clone())
+                .or_default()
+                .push((env_filename.clone(), value.clone()));
+
             // .env overrides p.toml
-            config.env.insert(key, val);
+            config.env.insert(key, value);
         }
     }
 
-    // 3. Dynamic Env Var Resolution
-    let shell_pref = config.project.as_ref().and_then(|p| p.shell.as_ref())
-        .or(config.module.as_ref().and_then(|m| m.shell.as_ref()));
+    Ok(())
+}
+
+fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
+    let shell_pref = config
+        .project
+        .as_ref()
+        .and_then(|project| project.shell.as_ref())
+        .or(config.module.as_ref().and_then(|module| module.shell.as_ref()));
     let shell = detect_shell(shell_pref);
-    
+
     let re = Regex::new(r"^\$\((.*)\)$").unwrap();
     let mut updates = HashMap::new();
 
-    for (k, v) in &config.env {
-        if let Some(caps) = re.captures(v) {
-            let cmd = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !cmd.trim().is_empty() {
-                // Execute command
+    for (key, value) in &config.env {
+        if let Some(captures) = re.captures(value) {
+            let command = captures.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !command.trim().is_empty() {
                 let (code, output) = run_shell_command(
-                    cmd, 
-                    &config.env, 
+                    command,
+                    &config.env,
                     CaptureMode::Buffer,
-                    &format!("env:{}", k),
+                    &format!("env:{}", key),
                     &shell,
-                    None 
+                    None,
                 )?;
-                
+
                 if code != 0 {
-                    bail!("❌ Failed to resolve dynamic environment variable '{}': Command '{}' failed with exit code {}.", k, cmd, code);
+                    bail!(
+                        "❌ Failed to resolve dynamic environment variable '{}': Command '{}' failed with exit code {}.",
+                        key,
+                        command,
+                        code
+                    );
                 }
-                
-                updates.insert(k.clone(), output.trim().to_string());
+
+                updates.insert(key.clone(), output.trim().to_string());
             }
         }
     }
-    
-    // Update provenance for dynamic vars
-    for (k, v) in &updates {
-        config.env_provenance.entry(k.clone()).or_default().push(("dynamic".to_string(), v.clone()));
-    }
-    
-    config.env.extend(updates);
 
+    for (key, value) in &updates {
+        config
+            .env_provenance
+            .entry(key.clone())
+            .or_default()
+            .push(("dynamic".to_string(), value.clone()));
+    }
+
+    config.env.extend(updates);
+    Ok(())
+}
+
+pub fn load_config(dir: &Path) -> Result<PavidiConfig> {
+    let mut config = read_base_config(dir)?;
+    init_provenance(&mut config);
+    restore_original_metadata(&mut config);
+    resolve_capability_paths(&mut config, dir);
+    load_extensions(&mut config, dir)?;
+    validate_sections(&config)?;
+    load_dotenv(&mut config, dir)?;
+    resolve_dynamic_env(&mut config)?;
     Ok(config)
 }
