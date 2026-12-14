@@ -325,16 +325,28 @@ fn execute_command_list(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub struct RunOptions<'a> {
+    pub config: &'a PavidiConfig,
+    pub capture_output: bool, // true = buffer output (for parallel), false = inherit
+    pub dry_run: bool,
+    pub trace: bool,
+}
+
 pub fn recursive_runner(
-    task_name: &str, 
-    config: &PavidiConfig, 
+    task_name: &str,
+    options: RunOptions<'_>,
     call_stack: &mut CallStack,
     extra_args: &[String],
-    capture_output: bool, // true = buffer output (for parallel), false = inherit
-    dry_run: bool,
-    trace: bool,
     depth: usize,
 ) -> Result<()> {
+    let RunOptions {
+        config,
+        capture_output,
+        dry_run,
+        trace,
+    } = options;
+
     if trace {
         let indent = "  ".repeat(depth);
         eprintln!("{} [TRACE] Entering task: {}", indent, task_name.bold());
@@ -387,7 +399,11 @@ pub fn recursive_runner(
  
                     // Parallel deps MUST capture output to prevent mixed logs
                     // Note: Depth increments for parallel tasks too, but trace output might be interleaved
-                    recursive_runner(dep_name, config, &mut local_stack, &[], true, dry_run, trace, depth + 1)
+                    let options = RunOptions {
+                        capture_output: true,
+                        ..options
+                    };
+                    recursive_runner(dep_name, options, &mut local_stack, &[], depth + 1)
                         .map_err(|e| format!("Dep '{}' failed: {}", dep_name, e))
                 })
                 .filter_map(|res| res.err())
@@ -402,7 +418,7 @@ pub fn recursive_runner(
                 println!("{} Running dependencies sequentially...", "🔗".blue());
             }
             for dep in deps {
-                recursive_runner(&dep, config, call_stack, &[], capture_output, dry_run, trace, depth + 1)?;
+                recursive_runner(&dep, options, call_stack, &[], depth + 1)?;
             }
         }
     }
