@@ -7,10 +7,25 @@ use crate::runner::handler::mv::handle_mv;
 use crate::runner::handler::cat::handle_cat;
 use colored::*;
 
+const SHELL_OPERATORS: &[&str] = &[
+    "&&", "||", ";", "|", "&", ">", "<", ">>", "2>", "2>>", "<<",
+];
+
 pub fn run_portable_command(args: &[String], trace: bool) -> Result<()> {
     let Some(command) = args.first() else {
         return Ok(());
     };
+
+    if let Some(operator) = args
+        .iter()
+        .find(|arg| SHELL_OPERATORS.contains(&arg.as_str()))
+    {
+        bail!(
+            "Portable command '{}' cannot be combined with shell operator '{}'; use a separate command entry or a shell command",
+            args.join(" "),
+            operator
+        );
+    }
 
     if trace {
         eprintln!("{} [TRACE] Portable command: {}", "⚙️".cyan(), args.join(" "));
