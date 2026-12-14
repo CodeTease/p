@@ -1,6 +1,6 @@
 // Cat portable handler
 
-use anyhow::{Result, Context, bail};
+use anyhow::{Result, bail};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -24,26 +24,42 @@ pub fn handle_cat(args: &[String]) -> Result<()> {
     }
 
     if expanded_args.is_empty() {
-        println!("Usage: cat <file1> <file2> ...");
-        return Ok(());
+        bail!("cat: missing file operand");
     }
+
+    let mut had_error = false;
 
     for filename in &expanded_args {
         let path = Path::new(filename);
         if !path.exists() {
-            println!("cat: {}: No such file", filename);
-            continue;
-        }
-        
-        if path.is_dir() {
-            println!("cat: {}: Is a directory", filename);
+            eprintln!("cat: {}: No such file", filename);
+            had_error = true;
             continue;
         }
 
-        let mut file = fs::File::open(path)
-            .with_context(|| format!("Failed to open file: {}", filename))?;
-        io::copy(&mut file, &mut io::stdout())
-            .with_context(|| format!("Failed to read file: {}", filename))?;
+        if path.is_dir() {
+            eprintln!("cat: {}: Is a directory", filename);
+            had_error = true;
+            continue;
+        }
+
+        let mut file = match fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!("cat: {}: {}", filename, error);
+                had_error = true;
+                continue;
+            }
+        };
+
+        if let Err(error) = io::copy(&mut file, &mut io::stdout()) {
+            eprintln!("cat: {}: {}", filename, error);
+            had_error = true;
+        }
+    }
+
+    if had_error {
+        bail!("cat: one or more files could not be read");
     }
 
     Ok(())

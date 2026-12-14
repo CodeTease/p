@@ -27,11 +27,13 @@ pub fn handle_ls(args: &[String]) -> Result<()> {
     }
 
     let show_header = expanded_args.len() > 1;
+    let mut had_error = false;
 
     for path_str in expanded_args {
         let path = Path::new(&path_str);
         if !path.exists() {
-             println!("ls: {}: No such file or directory", path_str);
+             eprintln!("ls: {}: No such file or directory", path_str);
+             had_error = true;
              continue;
         }
 
@@ -57,5 +59,10 @@ pub fn handle_ls(args: &[String]) -> Result<()> {
             println!("{}", path_str);
         }
     }
+
+    if had_error {
+        bail!("ls: one or more paths could not be read");
+    }
+
     Ok(())
 }
