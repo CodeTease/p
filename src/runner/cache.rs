@@ -38,8 +38,18 @@ fn get_cache_path(task_name: &str) -> PathBuf {
     Path::new(CACHE_DIR).join(format!("{}.hash", safe_name))
 }
 
-pub fn compute_hash(sources: &[String], env: &HashMap<String, String>) -> Result<String> {
+/// Version prefix for the cache key. Bump when the hashed inputs change so
+/// old cache entries are treated as misses instead of being misread.
+const CACHE_FORMAT_VERSION: &[u8] = b"pavidi-cache-v2\0";
+
+pub fn compute_hash(
+    sources: &[String],
+    env: &HashMap<String, String>,
+    commands: &[String],
+    extra_args: &[String],
+) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
+    hasher.update(CACHE_FORMAT_VERSION);
     let mut file_paths = Vec::new();
 
     for pattern in sources {
@@ -84,10 +94,30 @@ pub fn compute_hash(sources: &[String], env: &HashMap<String, String>) -> Result
         }
     }
 
+    // The command text and the arguments passed to the task are inputs too.
+    // Without them, editing only `cmds` (or passing different `$1` values)
+    // would still hit the previous cache entry.
+    for command in commands {
+        hasher.update(command.as_bytes());
+        hasher.update(b"\0");
+    }
+    for arg in extra_args {
+        hasher.update(arg.as_bytes());
+        hasher.update(b"\0");
+    }
+
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-pub fn is_up_to_date(task_name: &str, sources: &[String], outputs: &[String], env: &HashMap<String, String>, trace: bool) -> Result<bool> {
+pub fn is_up_to_date(
+    task_name: &str,
+    sources: &[String],
+    outputs: &[String],
+    env: &HashMap<String, String>,
+    commands: &[String],
+    extra_args: &[String],
+    trace: bool,
+) -> Result<bool> {
     // This check must stay read-only. In particular it must not create .p/
     // just because a task declares sources and outputs.
     if !Path::new(CACHE_DIR).exists() {
@@ -125,7 +155,7 @@ pub fn is_up_to_date(task_name: &str, sources: &[String], outputs: &[String], en
     }
 
     // 2. Check Hash
-    let current_hash = compute_hash(sources, env)?;
+    let current_hash = compute_hash(sources, env, commands, extra_args)?;
     let cache_path = get_cache_path(task_name);
     
     if !cache_path.exists() {
@@ -150,9 +180,15 @@ pub fn is_up_to_date(task_name: &str, sources: &[String], outputs: &[String], en
     Ok(true)
 }
 
-pub fn save_cache(task_name: &str, sources: &[String], env: &HashMap<String, String>) -> Result<()> {
+pub fn save_cache(
+    task_name: &str,
+    sources: &[String],
+    env: &HashMap<String, String>,
+    commands: &[String],
+    extra_args: &[String],
+) -> Result<()> {
     ensure_cache_setup()?;
-    let current_hash = compute_hash(sources, env)?;
+    let current_hash = compute_hash(sources, env, commands, extra_args)?;
     let cache_path = get_cache_path(task_name);
     fs::write(cache_path, current_hash)?;
     Ok(())

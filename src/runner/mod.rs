@@ -326,23 +326,8 @@ pub fn recursive_runner(
         }
     }
 
-    // 3. Check Conditional Execution (Cache Check). A preview never consults
-    // or writes the cache, so it always shows what would run.
-    if !dry_run {
-        if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
-            if is_up_to_date(task_name, srcs, outs, &config.env, trace)? {
-                if !capture_output {
-                    info!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
-                }
-                call_stack.pop(task_name);
-                return Ok(());
-            }
-        }
-    }
-
-    // 4. Execute Main Commands
-
-    // OS Detection & Command Selection
+    // 3. OS Detection & Command Selection (needed before the cache check so
+    // the effective command list participates in the hash).
     let os = std::env::consts::OS;
     let os_cmds = match os {
         "windows" => windows.as_ref(),
@@ -356,14 +341,31 @@ pub fn recursive_runner(
         eprintln!("{} [TRACE] OS Selection: System is '{}'. Selected commands from: '{}'", "  ".repeat(depth), os, selected);
     }
 
-    if let Some(c) = os_cmds {
-        cmds = c.clone();
-    } 
+    let cmds = match os_cmds {
+        Some(commands) => commands.clone(),
+        None => cmds,
+    };
 
     let has_os_config = windows.is_some() || linux.is_some() || macos.is_some();
     if cmds.is_empty() && has_os_config {
          bail!("No commands defined for this OS ({})", os);
     }
+
+    // 4. Check Conditional Execution (Cache Check). A preview never consults
+    // or writes the cache, so it always shows what would run.
+    if !dry_run {
+        if let (Some(srcs), Some(outs)) = (&sources, &outputs) {
+            if is_up_to_date(task_name, srcs, outs, &config.env, &cmds, extra_args, trace)? {
+                if !capture_output {
+                    info!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
+                }
+                call_stack.pop(task_name);
+                return Ok(());
+            }
+        }
+    }
+
+    // 5. Execute Main Commands
 
     if !capture_output && !cmds.is_empty() {
         info!("{} Running task: {}", "⚡".yellow(), task_name.bold());
@@ -371,7 +373,7 @@ pub fn recursive_runner(
 
     let main_result = execute_command_list(
         task_name,
-        cmds,
+        cmds.clone(),
         config,
         extra_args,
         capture_output,
@@ -418,7 +420,7 @@ pub fn recursive_runner(
             // must never make the next real run skip.
             if !dry_run {
                 if let (Some(srcs), Some(_)) = (&sources, &outputs) {
-                     save_cache(task_name, srcs, &config.env)?;
+                     save_cache(task_name, srcs, &config.env, &cmds, extra_args)?;
                 }
             }
             if trace {
