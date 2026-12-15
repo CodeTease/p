@@ -49,6 +49,66 @@ deps = ["a"]
 }
 
 #[test]
+fn circular_dependency_reports_its_chain_before_dynamic_env_runs() {
+    let dir = TempDir::new("deps-cycle-chain");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+TRIGGER = "$(touch marker && echo resolved)"
+
+[runner.a]
+cmds = ["echo a"]
+deps = ["b"]
+
+[runner.b]
+cmds = ["echo b"]
+deps = ["c"]
+
+[runner.c]
+cmds = ["echo c"]
+deps = ["a"]
+"#,
+    );
+
+    let output = p(dir.path(), &["a"]);
+    assert_failure(&output);
+    let error = stderr(&output);
+    assert!(error.contains("Circular dependency detected"), "{error}");
+    assert!(error.contains("a -> b -> c -> a"), "{error}");
+    assert!(!dir.exists("marker"), "dynamic env ran for an invalid graph");
+    assert!(!stdout(&output).contains("echo a"));
+}
+
+#[test]
+fn invalid_unreachable_task_does_not_block_a_valid_target() {
+    let dir = TempDir::new("deps-unreachable");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.good]
+cmds = ["echo good"]
+
+[runner.bad]
+cmds = ["echo bad"]
+deps = ["missing"]
+
+[runner.loop-a]
+cmds = ["echo loop-a"]
+deps = ["loop-b"]
+
+[runner.loop-b]
+cmds = ["echo loop-b"]
+deps = ["loop-a"]
+"#,
+    );
+
+    let output = p(dir.path(), &["good"]);
+    assert_success(&output);
+    assert!(stdout(&output).contains("good"));
+}
+
+#[test]
 fn parallel_failures_report_every_dependency_and_skip_the_cache() {
     let dir = TempDir::new("deps-parallel");
     dir.write(

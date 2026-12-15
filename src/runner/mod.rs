@@ -3,6 +3,7 @@ pub mod cache;
 pub mod portable;
 pub mod handler;
 pub mod common;
+pub mod graph;
 
 use anyhow::{Context, Result, bail};
 use colored::*;
@@ -14,6 +15,7 @@ use crate::utils::{
     detect_shell, expand_portable_command, expand_positional_args, run_shell_command, CaptureMode,
 };
 use crate::logger::{write_log, Redactor};
+use self::graph::TaskGraph;
 use self::task::RunnerTask;
 use self::cache::{is_up_to_date, save_cache};
 use self::portable::run_portable_command;
@@ -53,7 +55,6 @@ impl CallStack {
 #[derive(Default)]
 struct TaskSpec {
     cmds: Vec<String>,
-    deps: Vec<String>,
     parallel: bool,
     run_if: Option<String>,
     skip_if: Option<String>,
@@ -82,7 +83,6 @@ impl From<&RunnerTask> for TaskSpec {
             },
             RunnerTask::Full {
                 cmds,
-                deps,
                 parallel,
                 run_if,
                 skip_if,
@@ -99,7 +99,6 @@ impl From<&RunnerTask> for TaskSpec {
                 ..
             } => TaskSpec {
                 cmds: cmds.clone(),
-                deps: deps.clone(),
                 parallel: *parallel,
                 run_if: run_if.clone(),
                 skip_if: skip_if.clone(),
@@ -336,6 +335,7 @@ fn execute_command_list(
 #[derive(Clone, Copy)]
 pub struct RunOptions<'a> {
     pub config: &'a PavidiConfig,
+    pub graph: &'a TaskGraph,
     pub capture_output: bool, // true = buffer output (for parallel), false = inherit
     pub dry_run: bool,
     pub trace: bool,
@@ -350,6 +350,7 @@ pub fn recursive_runner(
 ) -> Result<()> {
     let RunOptions {
         config,
+        graph,
         capture_output,
         dry_run,
         trace,
@@ -373,7 +374,6 @@ pub fn recursive_runner(
 
     let TaskSpec {
         cmds,
-        deps,
         parallel: parallel_deps,
         run_if,
         skip_if,
@@ -388,6 +388,7 @@ pub fn recursive_runner(
         retry_delay,
         finally: finally_cmds,
     } = TaskSpec::from(task);
+    let deps = graph.dependencies(task_name).to_vec();
 
     // 1. Run Dependencies
     if !deps.is_empty() {
