@@ -31,6 +31,12 @@ timeout = 600 # Timeout in seconds
 
 Tasks can depend on other tasks. Pavidi ensures that dependencies run *before* the main task.
 
+Each task reachable from the requested task runs at most once per `p` invocation, even when several branches share the same dependency. Its conditions, cache check, commands, and `finally` block execute once, and the result is shared with every dependent:
+
+- A dependency skipped by `run_if`, `skip_if`, or the cache still counts as successful, so its dependents continue.
+- A failed dependency stops every branch that needs it, and the failure is reported once.
+- Conditions are evaluated once per invocation, when the shared task runs.
+
 ```toml
 [runner.test]
 cmds = ["cargo test"]
@@ -46,6 +52,12 @@ By default, dependencies run sequentially. You can enable parallel execution to 
 cmds = ["echo 'CI Finished'"]
 deps = ["lint", "test", "audit"]
 parallel = true # Run 'lint', 'test', and 'audit' simultaneously
+```
+
+Use `-j <N>` or `--jobs <N>` to limit how many parallel dependencies run at once:
+
+```bash
+p ci --jobs 2
 ```
 
 ## Conditional Logic

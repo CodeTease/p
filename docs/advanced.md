@@ -53,6 +53,14 @@ Preview the commands that would be executed without actually running them:
 p build --dry-run
 ```
 
+### Job Limit (`--jobs`)
+
+Parallel dependency groups use Rayon's worker pool. Cap the number of concurrent workers with `-j` or `--jobs`:
+
+```bash
+p ci -j 2
+```
+
 ## Secret Redaction
 
 Pavidi automatically attempts to redact sensitive information from logs. You can configure custom patterns in `p.toml`.

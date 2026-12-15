@@ -14,7 +14,7 @@
 
 - **Cross-Platform Compatibility**: Write tasks once, run anywhere (Windows, Linux, macOS).
 - **Portable Commands**: Built-in cross-platform commands like `p:rm`, `p:cp`, `p:mkdir` ensuring your scripts work on any OS.
-- **Dependency Management**: Define task dependencies and execute them sequentially or in parallel.
+- **Dependency Management**: Define task dependencies and execute them sequentially or in parallel, with each reachable task running once per invocation.
 - **Smart Caching**: Skip tasks if inputs haven't changed (hashing based on source files and environment variables).
 - **Environment Management**: First-class support for `.env` files, dynamic variable resolution, and rigorous environment provenance tracking.
 - **Secret Redaction**: Automatically mask sensitive information in logs.
@@ -171,6 +171,7 @@ p [TASK] [ARGS...]
 - **Inspect Env**: `p --env` (shows resolved environment variables)
 - **Trace Env**: `p -e --trace` (shows where each variable came from)
 - **Dry Run**: `p --dry-run` (print commands without executing)
+- **Limit Parallelism**: `p -j 4 ci` or `p --jobs 4 ci` (cap concurrent parallel dependencies)
 
 ## 🧩 Advanced Features
 
@@ -181,4 +182,3 @@ You can split configuration into multiple files using the naming convention `p.*
 
 ### Smart Caching
 Pavidi computes a BLAKE3 hash of the files matched by `sources`, the environment variables, the effective commands, and any task arguments. It compares this against a stored hash. If the hash matches AND the files in `outputs` exist, the task is skipped.
-
