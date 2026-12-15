@@ -245,6 +245,38 @@ cmds = ["echo shared >> shared_runs.txt"]
 }
 
 #[test]
+fn sequential_diamond_dependency_runs_the_shared_task_once() {
+    let dir = TempDir::new("deps-diamond-sequential");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent"]
+deps = ["left", "right"]
+
+[runner.left]
+cmds = ["echo left"]
+deps = ["shared"]
+
+[runner.right]
+cmds = ["echo right"]
+deps = ["shared"]
+
+[runner.shared]
+cmds = ["echo shared >> shared_runs.txt"]
+"#,
+    );
+
+    let output = p(dir.path(), &["parent"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(text.contains("left"), "{text}");
+    assert!(text.contains("right"), "{text}");
+    assert!(text.contains("parent"), "{text}");
+    assert_eq!(dir.read("shared_runs.txt").lines().count(), 1);
+}
+
+#[test]
 fn shared_dependency_condition_is_evaluated_once() {
     let dir = TempDir::new("deps-shared-condition");
     dir.write(
@@ -262,10 +294,12 @@ parallel = true
 [runner.left]
 cmds = ["echo left-ran"]
 deps = ["shared"]
+finally = ["echo left-cleanup > left-cleanup.txt"]
 
 [runner.right]
 cmds = ["echo right-ran"]
 deps = ["shared"]
+finally = ["echo right-cleanup > right-cleanup.txt"]
 
 [runner.shared]
 cmds = ["echo shared-ran >> shared_runs.txt"]
@@ -314,6 +348,8 @@ cmds = ["echo shared-ran >> shared_runs.txt", "exit 1"]
     assert!(!text.contains("left-ran"), "{text}");
     assert!(!text.contains("right-ran"), "{text}");
     assert!(!text.contains("parent-ran"), "{text}");
+    assert!(!dir.exists("left-cleanup.txt"));
+    assert!(!dir.exists("right-cleanup.txt"));
     let error = stderr(&output);
     assert!(error.contains("shared"), "{error}");
     assert_eq!(
