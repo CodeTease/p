@@ -2,7 +2,8 @@ use anyhow::Result;
 use std::env;
 use crate::config::{load_config, resolve_dynamic_env};
 use crate::runner::graph::TaskGraph;
-use crate::runner::{recursive_runner, CallStack, RunOptions};
+use crate::runner::run_state::RunState;
+use crate::runner::{run_task, RunContext};
 
 pub fn handle_runner_entry(task_name: String, extra_args: Vec<String>, dry_run: bool, trace: bool) -> Result<()> {
     let current_dir = env::current_dir()?;
@@ -18,15 +19,15 @@ pub fn handle_runner_entry(task_name: String, extra_args: Vec<String>, dry_run: 
         resolve_dynamic_env(&mut config)?;
     }
 
-    let mut call_stack = CallStack::new();
+    let state = RunState::new();
 
     // Root task is allowed to print directly to stdout/stderr (capture = false)
-    let options = RunOptions {
+    let context = RunContext {
         config: &config,
         graph: &graph,
-        capture_output: false,
+        state: &state,
         dry_run,
         trace,
     };
-    recursive_runner(&task_name, options, &mut call_stack, &extra_args, 0)
+    run_task(&task_name, &extra_args, &context, false, 0)
 }

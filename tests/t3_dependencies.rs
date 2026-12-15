@@ -142,7 +142,7 @@ cmds = ["exit 2"]
 }
 
 #[test]
-fn diamond_dependency_runs_each_branch_successfully() {
+fn diamond_dependency_runs_the_shared_task_once() {
     let dir = TempDir::new("deps-diamond");
     dir.write(
         "p.toml",
@@ -168,7 +168,118 @@ cmds = ["echo shared >> shared_runs.txt"]
     let output = p(dir.path(), &["parent"]);
     assert_success(&output);
     assert!(stdout(&output).contains("parent"));
-    assert_eq!(dir.read("shared_runs.txt").lines().count(), 2);
+    assert_eq!(dir.read("shared_runs.txt").lines().count(), 1);
+}
+
+#[test]
+fn shared_dependency_condition_is_evaluated_once() {
+    let dir = TempDir::new("deps-shared-condition");
+    dir.write(
+        "condition.sh",
+        "echo checked >> condition_runs.txt\nexit 1\n",
+    );
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent-ran"]
+deps = ["left", "right"]
+parallel = true
+
+[runner.left]
+cmds = ["echo left-ran"]
+deps = ["shared"]
+
+[runner.right]
+cmds = ["echo right-ran"]
+deps = ["shared"]
+
+[runner.shared]
+cmds = ["echo shared-ran >> shared_runs.txt"]
+run_if = "sh condition.sh"
+"#,
+    );
+
+    let output = p(dir.path(), &["parent"]);
+    assert_success(&output);
+    assert_eq!(dir.read("condition_runs.txt").lines().count(), 1);
+    assert!(!dir.exists("shared_runs.txt"));
+    let text = stdout(&output);
+    assert!(text.contains("left-ran"), "{text}");
+    assert!(text.contains("right-ran"), "{text}");
+    assert!(text.contains("parent-ran"), "{text}");
+}
+
+#[test]
+fn shared_dependency_failure_stops_every_branch() {
+    let dir = TempDir::new("deps-shared-failure");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent-ran"]
+deps = ["left", "right"]
+parallel = true
+
+[runner.left]
+cmds = ["echo left-ran"]
+deps = ["shared"]
+
+[runner.right]
+cmds = ["echo right-ran"]
+deps = ["shared"]
+
+[runner.shared]
+cmds = ["echo shared-ran >> shared_runs.txt", "exit 1"]
+"#,
+    );
+
+    let output = p(dir.path(), &["parent"]);
+    assert_failure(&output);
+    assert_eq!(dir.read("shared_runs.txt").lines().count(), 1);
+    let text = stdout(&output);
+    assert!(!text.contains("left-ran"), "{text}");
+    assert!(!text.contains("right-ran"), "{text}");
+    assert!(!text.contains("parent-ran"), "{text}");
+    let error = stderr(&output);
+    assert!(error.contains("shared"), "{error}");
+    assert_eq!(
+        error.matches("Task 'shared' failed").count(),
+        1,
+        "shared failure was reported more than once: {error}"
+    );
+}
+
+#[test]
+fn dry_run_previews_a_shared_dependency_once() {
+    let dir = TempDir::new("deps-dry-run-diamond");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent"]
+deps = ["left", "right"]
+parallel = true
+
+[runner.left]
+cmds = ["echo left"]
+deps = ["shared"]
+
+[runner.right]
+cmds = ["echo right"]
+deps = ["shared"]
+
+[runner.shared]
+cmds = ["echo shared"]
+"#,
+    );
+
+    let output = p(dir.path(), &["parent", "--dry-run"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert_eq!(text.matches("Executing: echo shared").count(), 1, "{text}");
+    assert_eq!(text.matches("Executing: echo left").count(), 1, "{text}");
+    assert_eq!(text.matches("Executing: echo right").count(), 1, "{text}");
 }
 
 #[test]

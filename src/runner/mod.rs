@@ -4,6 +4,7 @@ pub mod portable;
 pub mod handler;
 pub mod common;
 pub mod graph;
+pub mod run_state;
 
 use anyhow::{Context, Result, bail};
 use colored::*;
@@ -16,41 +17,12 @@ use crate::utils::{
 };
 use crate::logger::{write_log, Redactor};
 use self::graph::TaskGraph;
+use self::run_state::{RunState, TaskFailure, TaskKey};
 use self::task::RunnerTask;
 use self::cache::{is_up_to_date, save_cache};
 use self::portable::run_portable_command;
 use std::time::Instant;
 use std::thread;
-
-pub struct CallStack {
-    stack: HashSet<String>,
-}
-
-impl CallStack {
-    pub fn new() -> Self {
-        Self {
-            stack: HashSet::new(),
-        }
-    }
-
-    pub fn push(&mut self, task_name: &str) -> Result<()> {
-        if self.stack.contains(task_name) {
-            bail!("🔄 Circular dependency detected: {}", task_name);
-        }
-        self.stack.insert(task_name.to_string());
-        Ok(())
-    }
-
-    pub fn pop(&mut self, task_name: &str) {
-        self.stack.remove(task_name);
-    }
-
-    pub fn clone_stack(&self) -> Self {
-        Self {
-            stack: self.stack.clone(),
-        }
-    }
-}
 
 #[derive(Default)]
 struct TaskSpec {
@@ -333,36 +305,60 @@ fn execute_command_list(
 }
 
 #[derive(Clone, Copy)]
-pub struct RunOptions<'a> {
+pub struct RunContext<'a> {
     pub config: &'a PavidiConfig,
     pub graph: &'a TaskGraph,
-    pub capture_output: bool, // true = buffer output (for parallel), false = inherit
+    pub state: &'a RunState,
     pub dry_run: bool,
     pub trace: bool,
 }
 
-pub fn recursive_runner(
+pub fn run_task(
     task_name: &str,
-    options: RunOptions<'_>,
-    call_stack: &mut CallStack,
     extra_args: &[String],
+    context: &RunContext<'_>,
+    capture_output: bool,
     depth: usize,
 ) -> Result<()> {
-    let RunOptions {
+    run_task_once(task_name, extra_args, context, capture_output, depth)
+        .map_err(anyhow::Error::new)
+}
+
+fn run_task_once(
+    task_name: &str,
+    extra_args: &[String],
+    context: &RunContext<'_>,
+    capture_output: bool,
+    depth: usize,
+) -> Result<(), TaskFailure> {
+    let key = TaskKey::new(task_name, extra_args);
+    context
+        .state
+        .run_once(key, || {
+            execute_task_body(task_name, extra_args, context, capture_output, depth)
+        })
+}
+
+fn execute_task_body(
+    task_name: &str,
+    extra_args: &[String],
+    context: &RunContext<'_>,
+    capture_output: bool,
+    depth: usize,
+) -> Result<()> {
+    let RunContext {
         config,
         graph,
-        capture_output,
+        state: _,
         dry_run,
         trace,
-    } = options;
+    } = *context;
 
     if trace {
         let indent = "  ".repeat(depth);
         eprintln!("{} [TRACE] Entering task: {}", indent, task_name.bold());
     }
     let task_start = Instant::now();
-
-    call_stack.push(task_name)?;
 
     let runner_section = config
         .runner
@@ -396,30 +392,28 @@ pub fn recursive_runner(
             if !capture_output {
                 println!("{} Running dependencies in parallel: {:?}...", "🚀".cyan(), deps);
             }
-            
-            // Snapshot the stack to avoid capturing &mut CallStack in the closure
-            let stack_snapshot = call_stack.clone_stack();
 
             // Rayon parallel iterator
-            let errors: Vec<String> = deps
+            let failures: Vec<TaskFailure> = deps
                 .par_iter()
-                .map(|dep_name| {
-                    let mut local_stack = stack_snapshot.clone_stack();
- 
+                .filter_map(|dep_name| {
                     // Parallel deps MUST capture output to prevent mixed logs
                     // Note: Depth increments for parallel tasks too, but trace output might be interleaved
-                    let options = RunOptions {
-                        capture_output: true,
-                        ..options
-                    };
-                    recursive_runner(dep_name, options, &mut local_stack, &[], depth + 1)
-                        .map_err(|e| format!("Dep '{}' failed: {}", dep_name, e))
+                    run_task_once(dep_name, &[], context, true, depth + 1)
+                        .err()
+                        .map(|failure| {
+                            failure.with_context(format!("Dep '{}' failed", dep_name))
+                        })
                 })
-                .filter_map(|res| res.err())
                 .collect();
 
-            if !errors.is_empty() {
-                for e in &errors { eprintln!("{} {}", "❌".red(), e); }
+            if !failures.is_empty() {
+                let mut reported_origins = HashSet::new();
+                for failure in &failures {
+                    if reported_origins.insert(failure.origin().clone()) {
+                        eprintln!("{} {}", "❌".red(), failure);
+                    }
+                }
                 bail!("Dependency execution failed.");
             }
         } else {
@@ -427,7 +421,7 @@ pub fn recursive_runner(
                 println!("{} Running dependencies sequentially...", "🔗".blue());
             }
             for dep in deps {
-                recursive_runner(&dep, options, call_stack, &[], depth + 1)?;
+                run_task(&dep, &[], context, capture_output, depth + 1)?;
             }
         }
     }
@@ -468,7 +462,6 @@ pub fn recursive_runner(
                 if !capture_output {
                     println!("{} Skipping task '{}' because 'skip_if' condition met.", "⏭️".yellow(), task_name.bold());
                 }
-                call_stack.pop(task_name);
                 return Ok(());
             }
         }
@@ -505,7 +498,6 @@ pub fn recursive_runner(
                 if !capture_output {
                     println!("{} Skipping task '{}' because 'run_if' condition failed.", "⏭️".yellow(), task_name.bold());
                 }
-                call_stack.pop(task_name);
                 return Ok(());
             }
         }
@@ -545,7 +537,6 @@ pub fn recursive_runner(
         if !capture_output {
             println!("{} Task '{}' is up-to-date. Skipping.", "✨".green(), task_name.bold());
         }
-        call_stack.pop(task_name);
         return Ok(());
     }
 
@@ -586,8 +577,6 @@ pub fn recursive_runner(
         finally_result = execute_command_list(task_name, f_cmds, config, &[], &finally_opts);
     }
     
-    call_stack.pop(task_name);
-
     match (main_result, finally_result) {
         (Err(e), _) => Err(e),
         (Ok(_), Err(e)) => Err(e),
