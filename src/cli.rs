@@ -23,6 +23,10 @@ pub struct Cli {
     #[arg(short = 'd', long = "dry-run")]
     pub dry_run: bool,
 
+    /// Maximum number of parallel dependency tasks to run at once
+    #[arg(short = 'j', long = "jobs", value_parser = clap::value_parser!(u16).range(1..))]
+    pub jobs: Option<u16>,
+
     /// The task to run (defaults to "default")
     #[arg(name = "TASK")]
     pub task: Option<String>,

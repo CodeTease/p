@@ -53,6 +53,16 @@ fn help_and_version_work_without_a_config() {
 }
 
 #[test]
+fn jobs_must_be_positive() {
+    let dir = TempDir::new("cli-jobs-zero");
+    let output = p(dir.path(), &["--jobs", "0", "default"]);
+    assert_failure(&output);
+    let error = stderr(&output);
+    assert!(error.contains("invalid value"), "{error}");
+    assert!(error.contains("0"), "{error}");
+}
+
+#[test]
 fn missing_config_is_a_clear_error_for_every_entry_point() {
     let dir = TempDir::new("cli-missing-config");
 

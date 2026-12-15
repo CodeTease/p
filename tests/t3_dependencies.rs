@@ -142,6 +142,79 @@ cmds = ["exit 2"]
 }
 
 #[test]
+fn jobs_option_runs_parallel_dependencies_with_shared_tasks_once() {
+    let dir = TempDir::new("deps-jobs");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent"]
+deps = ["left", "right"]
+parallel = true
+
+[runner.left]
+cmds = ["echo left > left.txt"]
+deps = ["shared"]
+
+[runner.right]
+cmds = ["echo right > right.txt"]
+deps = ["shared"]
+
+[runner.shared]
+cmds = ["echo shared >> shared_runs.txt"]
+"#,
+    );
+
+    for args in [
+        &["parent", "-j", "1"][..],
+        &["parent", "--jobs", "2"][..],
+    ] {
+        let _ = std::fs::remove_file(dir.join("shared_runs.txt"));
+        let output = p(dir.path(), args);
+        assert_success(&output);
+        assert!(stdout(&output).contains("parent"));
+        assert_eq!(dir.read("shared_runs.txt").lines().count(), 1);
+        assert_eq!(dir.read("left.txt").trim(), "left");
+        assert_eq!(dir.read("right.txt").trim(), "right");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn one_job_prevents_parallel_dependencies_from_overlapping() {
+    let dir = TempDir::new("deps-jobs-serial");
+    dir.write(
+        "overlap.sh",
+        r#"if mkdir lock 2>/dev/null; then
+  sleep 0.3
+  rmdir lock
+else
+  echo overlap >> overlap.txt
+fi
+"#,
+    );
+    dir.write(
+        "p.toml",
+        r#"
+[runner.parent]
+cmds = ["echo parent"]
+deps = ["a", "b"]
+parallel = true
+
+[runner.a]
+cmds = ["sh overlap.sh"]
+
+[runner.b]
+cmds = ["sh overlap.sh"]
+"#,
+    );
+
+    let output = p(dir.path(), &["parent", "--jobs", "1"]);
+    assert_success(&output);
+    assert!(!dir.exists("overlap.txt"), "parallel tasks overlapped with -j 1");
+}
+
+#[test]
 fn diamond_dependency_runs_the_shared_task_once() {
     let dir = TempDir::new("deps-diamond");
     dir.write(
