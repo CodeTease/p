@@ -1,8 +1,9 @@
 use anyhow::{Context, Result, bail};
 use colored::*;
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::env;
+#[cfg(not(unix))]
 use wait_timeout::ChildExt;
 use std::time::{Duration, Instant};
 use std::io::{BufReader, BufRead, Read};
@@ -520,6 +521,29 @@ fn drain_readers(done_rx: &mpsc::Receiver<()>, count: usize, grace: Option<Durat
     all_signalled
 }
 
+#[cfg(unix)]
+fn child_exited_unreaped(child_id: u32) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child_id as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    unsafe { rc == 0 && info.si_pid() as i32 == child_id as i32 }
+}
+
+#[cfg(unix)]
+fn reap_raw_status(child_id: u32) -> i32 {
+    let mut status = 0;
+    unsafe {
+        libc::waitpid(child_id as i32, &mut status, 0);
+    }
+    status
+}
+
 /// Seconds -> duration using the runner's timeout rules: 0 disables the
 /// timeout, an unset task timeout falls back to the 30-minute default.
 pub fn task_timeout_duration(timeout_sec: Option<u64>) -> Option<Duration> {
@@ -632,67 +656,139 @@ pub fn run_shell_command(
         let _ = child.kill();
     };
 
-    let status = match budget {
-        Some(t) => {
-            match child.wait_timeout(t).context("Failed to wait on child")? {
-                Some(status) => status,
-                None => {
-                    kill_group(&mut child);
-                    let _ = child.wait();
+    let status: ExitStatus;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
 
-                    // With the group terminated the readers reach EOF; wait a
-                    // short grace so no thread keeps writing to the terminal
-                    // after the task reports a timeout, but never hang on a
-                    // descendant that escaped the group.
-                    drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
-
-                    bail!("Execution timed out after {:?}", t);
-                }
+        // Wait for the shell to exit WITHOUT reaping it first (WNOWAIT keeps
+        // it a zombie), so its pid cannot be recycled until we reap, and a
+        // group kill at any point before the reap cannot hit an unrelated
+        // process group.
+        let poll = Duration::from_millis(5);
+        let wait_started = Instant::now();
+        let mut deadline_hit = false;
+        loop {
+            if child_exited_unreaped(child.id()) {
+                break;
             }
-        },
-        None => child.wait().context("Failed to wait on child")?,
-    };
+            let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
+            if deadline_passed {
+                deadline_hit = true;
+                break;
+            }
+            thread::sleep(poll);
+        }
 
-    // Wait for readers to finish. Without a deadline this waits as long as the
-    // streams stay open; with one it stops at the task timeout and reports a
-    // timeout instead of hanging.
-    if !threads.is_empty() {
-        match deadline {
-            Some(deadline) => {
-                let mut timed_out = false;
-                let mut received = 0;
-                for _ in 0..threads.len() {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    match done_rx.recv_timeout(remaining) {
-                        Ok(()) => received += 1,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            timed_out = true;
-                            break;
+        if deadline_hit {
+            // The shell never exited inside the task timeout; it is still
+            // running or exiting unreaped, so the pid is not recycled yet.
+            kill_group(&mut child);
+            let _ = child.wait();
+
+            // With the group terminated the readers reach EOF; wait a short
+            // grace so no thread keeps writing to the terminal after the task
+            // reports a timeout, but never hang on a descendant that escaped
+            // the group.
+            drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+            let t = budget.expect("deadline branch only runs with a timeout");
+            bail!("Execution timed out after {:?}", t);
+        }
+
+        // Wait for readers to finish. Without a deadline this waits as long as
+        // the streams stay open; with one it stops at the task timeout and
+        // reports a timeout instead of hanging.
+        if !threads.is_empty() {
+            match deadline {
+                Some(deadline) => {
+                    let mut timed_out = false;
+                    let mut received = 0;
+                    for _ in 0..threads.len() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        match done_rx.recv_timeout(remaining) {
+                            Ok(()) => received += 1,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                break;
+                            }
+                            // Every pump dropped its sender without signalling
+                            // (for example a panicked reader): the streams are
+                            // closed, which is not a timeout.
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
-                        // Every pump dropped its sender without signalling
-                        // (for example a panicked reader): the streams are
-                        // closed, which is not a timeout.
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    if timed_out {
+                        // Readers still hold the pipes past the task timeout: a
+                        // descendant kept a write end open after the shell
+                        // exited. The shell is still an unreaped zombie, so
+                        // the pid is not recycled: terminate the group (which
+                        // closes the descendant-held write ends) instead of
+                        // leaking the blocked readers, then reap before
+                        // reporting the timeout.
+                        kill_group(&mut child);
+                        drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
+                        reap_raw_status(child.id());
+                        let t = budget.expect("bounded drain only runs with a timeout");
+                        bail!("Execution timed out after {:?}", t);
                     }
                 }
-                if timed_out {
-                    // Readers still hold the pipes past the task timeout: a
-                    // descendant kept a write end open after the shell exited.
-                    // The shell has already been reaped, so its pid may have
-                    // been recycled; a raw group kill on the stale pid could
-                    // hit an unrelated process group, so skip it and let the
-                    // bounded grace drain finish before reporting the timeout.
-                    drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
-                    let t = budget.expect("bounded drain only runs with a timeout");
-                    bail!("Execution timed out after {:?}", t);
+                None => {
+                    drain_readers(&done_rx, threads.len(), None);
                 }
             }
-            None => {
-                drain_readers(&done_rx, threads.len(), None);
+            for t in threads {
+                let _ = t.join();
             }
         }
-        for t in threads {
-            let _ = t.join();
+
+        let raw = reap_raw_status(child.id());
+        status = <ExitStatus as ExitStatusExt>::from_raw(raw);
+    }
+    #[cfg(not(unix))]
+    {
+        status = match budget {
+            Some(t) => {
+                match child.wait_timeout(t).context("Failed to wait on child")? {
+                    Some(status) => status,
+                    None => {
+                        let _ = child.kill();
+                        child.wait().context("Failed to wait on killed child")?;
+                        drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                        bail!("Execution timed out after {:?}", t);
+                    }
+                }
+            },
+            None => child.wait().context("Failed to wait on child")?,
+        };
+        if !threads.is_empty() {
+            match deadline {
+                Some(deadline) => {
+                    let mut timed_out = false;
+                    let mut received = 0;
+                    for _ in 0..threads.len() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        match done_rx.recv_timeout(remaining) {
+                            Ok(()) => received += 1,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                break;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if timed_out {
+                        drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
+                        let t = budget.expect("bounded drain only runs with a timeout");
+                        bail!("Execution timed out after {:?}", t);
+                    }
+                }
+                None => {
+                    drain_readers(&done_rx, threads.len(), None);
+                }
+            }
+            for t in threads {
+                let _ = t.join();
+            }
         }
     }
 
