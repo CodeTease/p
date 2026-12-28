@@ -171,11 +171,15 @@ fn execute_command_list(
             let display: Vec<String> = args
                 .iter()
                 .map(|token| {
-                    if token.segs.iter().any(|seg| seg.data) {
-                        quote(&token.value).to_string()
-                    } else {
-                        token.value.clone()
+                    let mut text = String::new();
+                    for seg in &token.segs {
+                        if seg.data {
+                            text.push_str(&quote(&redactor.redact(&seg.text)));
+                        } else {
+                            text.push_str(&seg.text);
+                        }
                     }
+                    text
                 })
                 .collect();
             (display.join(" "), Some(args))
