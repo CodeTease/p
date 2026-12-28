@@ -465,6 +465,9 @@ fn pump<R: Read + Send + 'static>(
             let mut line = String::from_utf8_lossy(&chunk).into_owned();
             if line.ends_with('\n') {
                 line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
             }
             let line = match &redactor {
                 Some(redactor) => redactor.redact(&line),
