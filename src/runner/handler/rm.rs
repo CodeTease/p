@@ -3,6 +3,7 @@
 use anyhow::{Result, Context, bail};
 use std::fs;
 use std::path::Path;
+use crate::runner::common::entry_exists;
 use crate::runner::common::expand_globs;
 use crate::utils::PortableToken;
 
@@ -43,7 +44,7 @@ pub fn handle_rm(args: &[PortableToken]) -> Result<()> {
 
     for path in paths {
         let p = Path::new(path);
-        if !p.exists() {
+        if !entry_exists(p) {
             if !force {
                 bail!("File not found: {}", path);
             }

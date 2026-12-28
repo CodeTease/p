@@ -11,6 +11,14 @@ use crate::utils::PortableToken;
 /// quoted words, backslash escapes, positional arguments, and interpolated
 /// environment values keep their literal meaning, so `p:rm -rf $1` invoked with
 /// `-- '*'` removes that one file name instead of everything it matches.
+/// True when the path itself exists, following no symlink.
+///
+/// `Path::exists` reports a dangling symlink as missing, which makes `rm`,
+/// `mv`, and `ls` refuse the link itself.
+pub fn entry_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
 pub fn expand_globs(args: &[PortableToken]) -> Vec<String> {
     let mut expanded_args = Vec::new();
 
@@ -87,7 +95,7 @@ pub fn resolve_targets(paths: &[String]) -> Result<Vec<(PathBuf, PathBuf)>> {
     let mut targets = Vec::with_capacity(sources.len());
     for source in sources {
         let source_path = PathBuf::from(source);
-        if !source_path.exists() {
+        if !entry_exists(&source_path) {
             bail!("Source not found: {}", source);
         }
 
