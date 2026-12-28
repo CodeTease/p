@@ -5,9 +5,10 @@ use std::fs;
 use crate::runner::common::copy_dir_recursive;
 use crate::runner::common::ensure_destination_outside_source;
 use crate::runner::common::expand_globs;
+use crate::utils::PortableToken;
 use crate::runner::common::resolve_targets;
 
-pub fn handle_cp(args: &[String]) -> Result<()> {
+pub fn handle_cp(args: &[PortableToken]) -> Result<()> {
     let expanded_args = expand_globs(args);
 
     let mut recursive = false;

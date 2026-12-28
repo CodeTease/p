@@ -1,43 +1,64 @@
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
-use glob::glob;
+use glob::{glob, Pattern};
+use crate::utils::PortableToken;
 
-pub fn expand_globs(args: &[String]) -> Vec<String> {
+/// Expand unquoted patterns while keeping quoted, escaped, and substituted
+/// data literal.
+///
+/// Only text the command itself wrote unquoted takes part in glob expansion;
+/// quoted words, backslash escapes, positional arguments, and interpolated
+/// environment values keep their literal meaning, so `p:rm -rf $1` invoked with
+/// `-- '*'` removes that one file name instead of everything it matches.
+pub fn expand_globs(args: &[PortableToken]) -> Vec<String> {
     let mut expanded_args = Vec::new();
 
-    for arg in args {
+    for token in args {
         // Skip flags
-        if arg.starts_with('-') {
-            expanded_args.push(arg.clone());
+        if token.value.starts_with('-') {
+            expanded_args.push(token.value.clone());
             continue;
         }
 
-        // Check for glob characters
-        if arg.contains('*') || arg.contains('?') || arg.contains('[') {
-             match glob(arg) {
-                Ok(paths) => {
-                    let mut matched_paths = Vec::new();
-                    for path in paths.flatten() {
-                        matched_paths.push(path.to_string_lossy().to_string());
-                    }
-                    
-                    if matched_paths.is_empty() {
-                         // No matches found, keep original argument (bash behavior)
-                         expanded_args.push(arg.clone());
-                    } else {
-                        // Sort to ensure deterministic behavior (like shell expansion)
-                        matched_paths.sort();
-                        expanded_args.extend(matched_paths);
-                    }
-                },
-                Err(_) => {
-                    // Invalid pattern, keep original argument
-                    expanded_args.push(arg.clone());
+        // Build one pattern: unquoted runs stay patterns, everything else is
+        // escaped so it can only match itself.
+        let mut pattern = String::new();
+        let mut unquoted_metachars = false;
+        for seg in &token.segs {
+            if seg.data {
+                pattern.push_str(&Pattern::escape(&seg.text));
+            } else {
+                unquoted_metachars |= seg.text.contains(['*', '?', '[']);
+                pattern.push_str(&seg.text);
+            }
+        }
+
+        if !unquoted_metachars {
+            expanded_args.push(token.value.clone());
+            continue;
+        }
+
+        match glob(&pattern) {
+            Ok(paths) => {
+                let mut matched_paths = Vec::new();
+                for path in paths.flatten() {
+                    matched_paths.push(path.to_string_lossy().to_string());
+                }
+
+                if matched_paths.is_empty() {
+                    // No matches found, keep original argument (bash behavior)
+                    expanded_args.push(token.value.clone());
+                } else {
+                    // Sort to ensure deterministic behavior (like shell expansion)
+                    matched_paths.sort();
+                    expanded_args.extend(matched_paths);
                 }
             }
-        } else {
-            expanded_args.push(arg.clone());
+            Err(_) => {
+                // Invalid pattern, keep original argument
+                expanded_args.push(token.value.clone());
+            }
         }
     }
     expanded_args
@@ -138,7 +159,18 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::{PortableToken, Seg};
     use std::fs::File;
+
+    fn plain(text: &str) -> PortableToken {
+        PortableToken {
+            value: text.to_string(),
+            segs: vec![Seg {
+                text: text.to_string(),
+                data: false,
+            }],
+        }
+    }
 
     #[test]
     fn test_expand_globs() {
@@ -146,7 +178,7 @@ mod tests {
         let _ = File::create("test_glob_a.tmp");
         let _ = File::create("test_glob_b.tmp");
 
-        let args = vec!["test_glob_*.tmp".to_string()];
+        let args = vec![plain("test_glob_*.tmp")];
         let expanded = expand_globs(&args);
 
         // Teardown
@@ -160,7 +192,7 @@ mod tests {
 
     #[test]
     fn test_expand_globs_no_match() {
-        let args = vec!["*.nomatch".to_string()];
+        let args = vec![plain("*.nomatch")];
         let expanded = expand_globs(&args);
         assert_eq!(expanded.len(), 1);
         assert_eq!(expanded[0], "*.nomatch");

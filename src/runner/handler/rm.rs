@@ -4,8 +4,9 @@ use anyhow::{Result, Context, bail};
 use std::fs;
 use std::path::Path;
 use crate::runner::common::expand_globs;
+use crate::utils::PortableToken;
 
-pub fn handle_rm(args: &[String]) -> Result<()> {
+pub fn handle_rm(args: &[PortableToken]) -> Result<()> {
     let args = expand_globs(args);
 
     let mut recursive = false;
