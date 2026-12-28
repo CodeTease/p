@@ -522,7 +522,11 @@ fn drain_readers(done_rx: &mpsc::Receiver<()>, count: usize, grace: Option<Durat
 }
 
 #[cfg(unix)]
-fn child_exited_unreaped(child_id: u32) -> bool {
+/// Poll whether the child exited without reaping it. Ok(true) is an unreaped
+/// zombie (WNOWAIT), Ok(false) still running; Err carries errno so callers can
+/// retry EINTR and treat any other failure (for example ECHILD when children
+/// are auto-reaped) as unusable zombie tracking instead of "still running".
+fn child_exited_unreaped(child_id: u32) -> Result<bool, i32> {
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let rc = unsafe {
         libc::waitid(
@@ -532,7 +536,11 @@ fn child_exited_unreaped(child_id: u32) -> bool {
             libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
         )
     };
-    unsafe { rc == 0 && info.si_pid() as i32 == child_id as i32 }
+    if rc == 0 {
+        unsafe { Ok(info.si_pid() as i32 == child_id as i32) }
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    }
 }
 
 #[cfg(unix)]
@@ -668,9 +676,22 @@ pub fn run_shell_command(
         let poll = Duration::from_millis(5);
         let wait_started = Instant::now();
         let mut deadline_hit = false;
+        let mut waitid_broken = false;
         loop {
-            if child_exited_unreaped(child.id()) {
-                break;
+            match child_exited_unreaped(child.id()) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(errno) if errno == libc::EINTR => {
+                    thread::sleep(poll);
+                    continue;
+                }
+                Err(_) => {
+                    // Zombie tracking is unusable (for example ECHILD when
+                    // children are auto-reaped): never group-kill on recycled
+                    // pids later, fall back to plain reaping waits below.
+                    waitid_broken = true;
+                    break;
+                }
             }
             let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
             if deadline_passed {
@@ -680,10 +701,50 @@ pub fn run_shell_command(
             thread::sleep(poll);
         }
 
+        let group_kill_safe = !waitid_broken;
+
+        // Fallback when zombie tracking is unusable: poll waitpid (which reaps
+        // on exit) and disable every group kill, since the pid may already be
+        // recycled once reaped or auto-reaped.
+        let mut fallback_raw: Option<i32> = None;
+        let mut reaped_by_fallback = false;
+        if waitid_broken {
+            let mut fb_deadline = false;
+            loop {
+                let mut st = 0;
+                let r = unsafe { libc::waitpid(child.id() as i32, &mut st, libc::WNOHANG) };
+                if r == child.id() as i32 {
+                    fallback_raw = Some(st);
+                    reaped_by_fallback = true;
+                    break;
+                }
+                if r < 0 {
+                    break;
+                }
+                let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
+                if deadline_passed {
+                    fb_deadline = true;
+                    break;
+                }
+                thread::sleep(poll);
+            }
+            if fb_deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                let t = budget.expect("fallback deadline only runs with a timeout");
+                bail!("Execution timed out after {:?}", t);
+            }
+        }
+
         if deadline_hit {
             // The shell never exited inside the task timeout; it is still
             // running or exiting unreaped, so the pid is not recycled yet.
-            kill_group(&mut child);
+            if group_kill_safe {
+                kill_group(&mut child);
+            } else {
+                let _ = child.kill();
+            }
             let _ = child.wait();
 
             // With the group terminated the readers reach EOF; wait a short
@@ -741,8 +802,17 @@ pub fn run_shell_command(
             }
         }
 
-        let raw = reap_raw_status(child.id());
-        status = <ExitStatus as ExitStatusExt>::from_raw(raw);
+        if waitid_broken && !reaped_by_fallback {
+            // The child was reaped somewhere else; plain wait reports it.
+            status = child.wait().context("Failed to wait on child")?;
+        } else {
+            let raw = if reaped_by_fallback {
+                fallback_raw.expect("fallback reap always carries a status")
+            } else {
+                reap_raw_status(child.id())
+            };
+            status = <ExitStatus as ExitStatusExt>::from_raw(raw);
+        }
     }
     #[cfg(not(unix))]
     {
