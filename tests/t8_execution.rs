@@ -33,6 +33,92 @@ timeout = 1
 
 #[cfg(unix)]
 #[test]
+fn background_descendant_holding_pipes_hits_the_task_timeout() {
+    let dir = TempDir::new("exec-bg-pipe-timeout");
+    dir.write(
+        "p.toml",
+        r#"
+[project]
+name = "bg"
+log_strategy = "always"
+
+[runner.bg]
+timeout = 1
+cmds = ["sleep 5 & echo started"]
+"#,
+    );
+
+    let started = Instant::now();
+    let output = p(dir.path(), &["bg"]);
+    let elapsed = started.elapsed();
+
+    assert_failure(&output);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "timeout took too long: {:?}",
+        elapsed
+    );
+    assert!(stderr(&output).contains("timed out"));
+    assert!(stdout(&output).contains("started"));
+}
+
+#[cfg(unix)]
+#[test]
+fn background_command_with_detached_streams_returns_immediately() {
+    let dir = TempDir::new("exec-bg-detached");
+    dir.write(
+        "p.toml",
+        r#"
+[project]
+name = "bg"
+log_strategy = "always"
+
+[runner.bg]
+timeout = 1
+cmds = ["sleep 5 >/dev/null 2>&1 & echo launched"]
+"#,
+    );
+
+    let started = Instant::now();
+    let output = p(dir.path(), &["bg"]);
+    let elapsed = started.elapsed();
+
+    assert_success(&output);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "detached background took too long: {:?}",
+        elapsed
+    );
+    assert!(stdout(&output).contains("launched"));
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_output_is_captured_without_stopping_the_stream() {
+    let dir = TempDir::new("exec-invalid-utf8");
+    dir.write(
+        "p.toml",
+        r#"
+[project]
+name = "utf8"
+log_strategy = "always"
+
+[runner.demo]
+cmds = ['printf "x\377y\nAFTER\n"']
+"#,
+    );
+
+    let output = p(dir.path(), &["demo"]);
+    assert_success(&output);
+    assert!(
+        stdout(&output).lines().any(|line| line == "AFTER"),
+        "AFTER never reached the console:\n{}",
+        stdout(&output)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn retry_stops_after_the_command_succeeds() {
     let dir = TempDir::new("exec-retry-success");
     dir.write(

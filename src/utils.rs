@@ -1,14 +1,16 @@
 use anyhow::{Context, Result, bail};
 use colored::*;
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::env;
+#[cfg(not(unix))]
 use wait_timeout::ChildExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::io::{BufReader, BufRead, Read};
 use regex::Regex;
 use std::thread;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::mpsc;
 use crate::logger::Redactor;
 
 static ENV_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -440,7 +442,8 @@ fn merge_segs(segs: Vec<Seg>) -> Vec<Seg> {
 }
 
 /// Read one child stream, redact it, optionally tee it to the terminal, and
-/// accumulate it for logging and buffer-mode reporting.
+/// accumulate it for logging and buffer-mode reporting. Sends `()` on `done`
+/// once the stream reaches EOF so callers can bound how long they wait.
 fn pump<R: Read + Send + 'static>(
     reader: R,
     is_stderr: bool,
@@ -448,10 +451,25 @@ fn pump<R: Read + Send + 'static>(
     log: Arc<Mutex<String>>,
     buffer: Option<Arc<Mutex<String>>>,
     redactor: Option<Redactor>,
+    done: mpsc::Sender<()>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let reader = BufReader::new(reader);
-        for line in reader.lines().map_while(Result::ok) {
+        let mut reader = BufReader::new(reader);
+        let mut chunk: Vec<u8> = Vec::new();
+        loop {
+            chunk.clear();
+            match reader.read_until(b'\n', &mut chunk) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let mut line = String::from_utf8_lossy(&chunk).into_owned();
+            if line.ends_with('\n') {
+                line.pop();
+                if line.ends_with('\r') {
+                    line.pop();
+                }
+            }
             let line = match &redactor {
                 Some(redactor) => redactor.redact(&line),
                 None => line,
@@ -475,7 +493,63 @@ fn pump<R: Read + Send + 'static>(
                 buffer.push('\n');
             }
         }
+        let _ = done.send(());
     })
+}
+
+/// Wait for `count` pump threads to signal EOF on their stream. With a grace
+/// period each wait is bounded so a descendant that never closes its pipe end
+/// cannot hang the caller; returns whether every signal arrived.
+fn drain_readers(done_rx: &mpsc::Receiver<()>, count: usize, grace: Option<Duration>) -> bool {
+    let grace_deadline = grace.map(|g| Instant::now() + g);
+    let mut all_signalled = true;
+    for _ in 0..count {
+        let ok = match grace_deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                done_rx.recv_timeout(remaining).is_ok()
+            }
+            None => {
+                let _ = done_rx.recv();
+                true
+            }
+        };
+        if !ok {
+            all_signalled = false;
+        }
+    }
+    all_signalled
+}
+
+#[cfg(unix)]
+/// Poll whether the child exited without reaping it. Ok(true) is an unreaped
+/// zombie (WNOWAIT), Ok(false) still running; Err carries errno so callers can
+/// retry EINTR and treat any other failure (for example ECHILD when children
+/// are auto-reaped) as unusable zombie tracking instead of "still running".
+fn child_exited_unreaped(child_id: u32) -> Result<bool, i32> {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child_id as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    if rc == 0 {
+        unsafe { Ok(info.si_pid() as i32 == child_id as i32) }
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+    }
+}
+
+#[cfg(unix)]
+fn reap_raw_status(child_id: u32) -> i32 {
+    let mut status = 0;
+    unsafe {
+        libc::waitpid(child_id as i32, &mut status, 0);
+    }
+    status
 }
 
 /// Seconds -> duration using the runner's timeout rules: 0 disables the
@@ -540,9 +614,11 @@ pub fn run_shell_command(
     let captured_stderr = if capture_separate { Some(Arc::new(Mutex::new(String::new()))) } else { None };
 
     let mut threads = vec![];
+    let (done_tx, done_rx) = mpsc::channel::<()>();
 
     if mode != CaptureMode::Inherit {
         if let Some(stdout) = child.stdout.take() {
+            let tx = done_tx.clone();
             threads.push(pump(
                 stdout,
                 false,
@@ -550,10 +626,12 @@ pub fn run_shell_command(
                 captured_log.clone(),
                 captured_stdout.clone(),
                 redactor.cloned(),
+                tx,
             ));
         }
 
         if let Some(stderr) = child.stderr.take() {
+            let tx = done_tx.clone();
             threads.push(pump(
                 stderr,
                 true,
@@ -561,45 +639,255 @@ pub fn run_shell_command(
                 captured_log.clone(),
                 captured_stderr.clone(),
                 redactor.cloned(),
+                tx,
             ));
         }
     }
+    drop(done_tx);
 
-    let status = match timeout {
-        Some(t) => {
-            match child.wait_timeout(t).context("Failed to wait on child")? {
-                Some(status) => status,
-                None => {
-                    #[cfg(unix)]
-                    {
-                        // Negative pid targets the whole process group.
-                        unsafe {
-                            libc::kill(-(child.id() as i32), libc::SIGKILL);
-                        }
-                    }
-                    let _ = child.kill();
-                    child.wait().context("Failed to wait on killed child")?;
+    // The task timeout covers the whole command: waiting for the shell, and
+    // draining its output. A background descendant may keep a pipe write end
+    // open after the shell exited, so the drain must respect the deadline too;
+    // an unbounded join would hang p until that descendant exits on its own.
+    let budget = timeout;
+    let started = Instant::now();
+    let deadline = budget.map(|t| started + t);
 
-                    // With the group terminated the readers reach EOF; join so
-                    // no thread keeps writing to the terminal after the task
-                    // reports a timeout.
-                    #[cfg(unix)]
-                    for thread in threads {
-                        let _ = thread.join();
-                    }
-                    #[cfg(not(unix))]
-                    drop(threads);
-
-                    bail!("Execution timed out after {:?}", t);
-                }
+    let kill_group = |child: &mut Child| {
+        #[cfg(unix)]
+        {
+            // Negative pid targets the whole process group.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
-        },
-        None => child.wait().context("Failed to wait on child")?,
+        }
+        let _ = child.kill();
     };
 
-    // Wait for readers to finish
-    for t in threads {
-        let _ = t.join();
+    let status: ExitStatus;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+
+        // Wait for the shell to exit WITHOUT reaping it first (WNOWAIT keeps
+        // it a zombie), so its pid cannot be recycled until we reap, and a
+        // group kill at any point before the reap cannot hit an unrelated
+        // process group.
+        let poll = Duration::from_millis(5);
+        let wait_started = Instant::now();
+        let mut deadline_hit = false;
+        let mut waitid_broken = false;
+        loop {
+            match child_exited_unreaped(child.id()) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(errno) if errno == libc::EINTR => {
+                    thread::sleep(poll);
+                    continue;
+                }
+                Err(_) => {
+                    // Zombie tracking is unusable (for example ECHILD when
+                    // children are auto-reaped): never group-kill on recycled
+                    // pids later, fall back to plain reaping waits below.
+                    waitid_broken = true;
+                    break;
+                }
+            }
+            let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
+            if deadline_passed {
+                deadline_hit = true;
+                break;
+            }
+            thread::sleep(poll);
+        }
+
+        // Fallback when zombie tracking is unusable: poll waitpid (which reaps
+        // on exit) and disable every group kill, since the pid may already be
+        // recycled once reaped or auto-reaped.
+        let mut fallback_raw: Option<i32> = None;
+        let mut reaped_by_fallback = false;
+        let mut fallback_errno: Option<i32> = None;
+        let mut auto_reaped = false;
+        if waitid_broken {
+            let mut fb_deadline = false;
+            loop {
+                let mut st = 0;
+                let r = unsafe { libc::waitpid(child.id() as i32, &mut st, libc::WNOHANG) };
+                if r == child.id() as i32 {
+                    fallback_raw = Some(st);
+                    reaped_by_fallback = true;
+                    break;
+                }
+                if r < 0 {
+                    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    if errno == libc::EINTR {
+                        thread::sleep(poll);
+                        continue;
+                    }
+                    fallback_errno = Some(errno);
+                    if errno == libc::ECHILD {
+                        auto_reaped = true;
+                    }
+                    break;
+                }
+                let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
+                if deadline_passed {
+                    fb_deadline = true;
+                    break;
+                }
+                thread::sleep(poll);
+            }
+            if fb_deadline {
+                // The fallback waitpid just observed the child still running
+                // (it returned 0), so its pid cannot be recycled yet: kill the
+                // whole group so spawned descendants close the pipes instead
+                // of leaving the reader threads blocked after the timeout.
+                kill_group(&mut child);
+                let _ = child.wait();
+                drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                let t = budget.expect("fallback deadline only runs with a timeout");
+                bail!("Execution timed out after {:?}", t);
+            }
+        }
+
+        let group_kill_safe = !waitid_broken && !reaped_by_fallback && !auto_reaped;
+        if deadline_hit {
+            // The shell never exited inside the task timeout; it is still
+            // running or exiting unreaped, so the pid is not recycled yet.
+            if group_kill_safe {
+                kill_group(&mut child);
+            } else {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+
+            // With the group terminated the readers reach EOF; wait a short
+            // grace so no thread keeps writing to the terminal after the task
+            // reports a timeout, but never hang on a descendant that escaped
+            // the group.
+            drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+            let t = budget.expect("deadline branch only runs with a timeout");
+            bail!("Execution timed out after {:?}", t);
+        }
+
+        // Wait for readers to finish. Without a deadline this waits as long as
+        // the streams stay open; with one it stops at the task timeout and
+        // reports a timeout instead of hanging.
+        if !threads.is_empty() {
+            match deadline {
+                Some(deadline) => {
+                    let mut timed_out = false;
+                    let mut received = 0;
+                    for _ in 0..threads.len() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        match done_rx.recv_timeout(remaining) {
+                            Ok(()) => received += 1,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                break;
+                            }
+                            // Every pump dropped its sender without signalling
+                            // (for example a panicked reader): the streams are
+                            // closed, which is not a timeout.
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if timed_out {
+                        // Readers still hold the pipes past the task timeout: a
+                        // descendant kept a write end open after the shell
+                        // exited. The shell is still an unreaped zombie, so
+                        // the pid is not recycled: terminate the group (which
+                        // closes the descendant-held write ends) instead of
+                        // leaking the blocked readers, then reap before
+                        // reporting the timeout. In the fallback the child may
+                        // already be reaped or auto-reaped, so the pid can be
+                        // recycled: skip the group kill and reap there.
+                        let pid_unreaped = !waitid_broken && !reaped_by_fallback && !auto_reaped;
+                        if pid_unreaped {
+                            kill_group(&mut child);
+                        }
+                        drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
+                        if pid_unreaped {
+                            reap_raw_status(child.id());
+                        }
+                        let t = budget.expect("bounded drain only runs with a timeout");
+                        bail!("Execution timed out after {:?}", t);
+                    }
+                }
+                None => {
+                    drain_readers(&done_rx, threads.len(), None);
+                }
+            }
+            for t in threads {
+                let _ = t.join();
+            }
+        }
+
+        if waitid_broken && !reaped_by_fallback {
+            // The child was reaped somewhere else; plain wait reports it only
+            // while it is still ours (a non-ECHILD failure). When children are
+            // auto-reaped there is no status for plain wait to report.
+            if fallback_errno == Some(libc::ECHILD) {
+                bail!(
+                    "Exit status unavailable: child processes are auto-reaped in this environment (SIGCHLD ignored or SA_NOCLDWAIT); cannot wait for the task command"
+                );
+            }
+            status = child.wait().context("Failed to wait on child")?;
+        } else {
+            let raw = if reaped_by_fallback {
+                fallback_raw.expect("fallback reap always carries a status")
+            } else {
+                reap_raw_status(child.id())
+            };
+            status = <ExitStatus as ExitStatusExt>::from_raw(raw);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        status = match budget {
+            Some(t) => {
+                match child.wait_timeout(t).context("Failed to wait on child")? {
+                    Some(status) => status,
+                    None => {
+                        let _ = child.kill();
+                        child.wait().context("Failed to wait on killed child")?;
+                        drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                        bail!("Execution timed out after {:?}", t);
+                    }
+                }
+            },
+            None => child.wait().context("Failed to wait on child")?,
+        };
+        if !threads.is_empty() {
+            match deadline {
+                Some(deadline) => {
+                    let mut timed_out = false;
+                    let mut received = 0;
+                    for _ in 0..threads.len() {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        match done_rx.recv_timeout(remaining) {
+                            Ok(()) => received += 1,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                timed_out = true;
+                                break;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if timed_out {
+                        drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
+                        let t = budget.expect("bounded drain only runs with a timeout");
+                        bail!("Execution timed out after {:?}", t);
+                    }
+                }
+                None => {
+                    drain_readers(&done_rx, threads.len(), None);
+                }
+            }
+            for t in threads {
+                let _ = t.join();
+            }
+        }
     }
 
     let final_log = if mode == CaptureMode::Quiet {
