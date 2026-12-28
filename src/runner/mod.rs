@@ -8,13 +8,14 @@ pub mod run_state;
 
 use anyhow::{Context, Result, bail};
 use colored::*;
+use shell_words::quote;
 use std::collections::HashSet;
 use std::time::Duration;
 use rayon::prelude::*;
 use crate::config::{PavidiConfig, LogStrategy, active_settings, active_shell};
 use crate::utils::{
-    detect_shell, expand_portable_command, expand_positional_args, run_shell_command,
-    task_timeout_duration, CaptureMode,
+    detect_shell, expand_portable_tokens, expand_positional_args, run_shell_command,
+    task_timeout_duration, CaptureMode, PortableToken,
 };
 use crate::logger::{write_log, Redactor};
 use self::graph::TaskGraph;
@@ -165,9 +166,23 @@ fn execute_command_list(
         // child shell expands environment variables with its own quoting
         // rules. Portable commands are split first and interpolated per token.
         let portable = cmd.trim_start().starts_with("p:");
-        let (final_cmd, portable_args) = if portable {
-            let args = expand_portable_command(cmd, extra_args, &config.env)?;
-            (args.join(" "), Some(args))
+        let (final_cmd, portable_args): (String, Option<Vec<PortableToken>>) = if portable {
+            let args = expand_portable_tokens(cmd, extra_args, &config.env)?;
+            let display: Vec<String> = args
+                .iter()
+                .map(|token| {
+                    let mut text = String::new();
+                    for seg in &token.segs {
+                        if seg.data {
+                            text.push_str(&quote(&redactor.redact(&seg.text)));
+                        } else {
+                            text.push_str(&seg.text);
+                        }
+                    }
+                    text
+                })
+                .collect();
+            (display.join(" "), Some(args))
         } else {
             (expand_positional_args(cmd, extra_args), None)
         };

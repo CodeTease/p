@@ -178,41 +178,265 @@ fn escape_for_double_quotes(value: &str) -> String {
     escaped
 }
 
-/// Expand `${VAR}`/`$VAR` inside one already-split portable argument.
-///
-/// Portable commands do not run through a shell, so this is the only place
-/// environment values are applied. The result is never re-split, which keeps
-/// spaces and metacharacters inside a single argument.
-pub fn interpolate_env_token(token: &str, env_vars: &HashMap<String, String>) -> String {
-    ENV_RE
-        .replace_all(token, |caps: &regex::Captures| {
+
+
+
+/// One character-class run of a portable command token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seg {
+    pub text: String,
+    /// True when the run must keep its literal meaning: it was quoted,
+    /// backslash-escaped, or substituted from data. Such text never takes
+    /// part in glob expansion.
+    pub data: bool,
+}
+
+/// One word of a portable command, split with shell-word rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortableToken {
+    pub value: String,
+    pub segs: Vec<Seg>,
+}
+
+impl PortableToken {
+    /// Text that was written unquoted in the command itself.
+    pub fn raw_text(&self) -> String {
+        self.segs
+            .iter()
+            .filter(|seg| !seg.data)
+            .map(|seg| seg.text.as_str())
+            .collect()
+    }
+}
+
+enum ScanState {
+    Delimiter,
+    Backslash,
+    Unquoted,
+    UnquotedBackslash,
+    SingleQuoted,
+    DoubleQuoted,
+    DoubleQuotedBackslash,
+    Comment,
+}
+
+/// Split like `shell_words::split`, but keep the quoting provenance of every
+/// character so data values can be told apart from unquoted patterns.
+pub fn scan_portable_tokens(s: &str) -> Result<Vec<PortableToken>, shell_words::ParseError> {
+    use ScanState::*;
+
+    let mut tokens: Vec<PortableToken> = Vec::new();
+    let mut value = String::new();
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut state = Delimiter;
+
+    let flush = |tokens: &mut Vec<PortableToken>, value: &mut String, segs: &mut Vec<Seg>| {
+        tokens.push(PortableToken { value: std::mem::take(value), segs: std::mem::take(segs) });
+    };
+    let push_seg = |segs: &mut Vec<Seg>, text: &str, data: bool| {
+        if text.is_empty() {
+            return;
+        }
+        match segs.last_mut() {
+            Some(last) if last.data == data => last.text.push_str(text),
+            _ => segs.push(Seg { text: text.to_string(), data }),
+        }
+    };
+
+    let mut chars = s.chars();
+
+    loop {
+        let c = chars.next();
+        state = match state {
+            Delimiter => match c {
+                None => break,
+                Some('\'') => SingleQuoted,
+                Some('"') => DoubleQuoted,
+                Some('\\') => Backslash,
+                Some('\t') | Some(' ') | Some('\n') => Delimiter,
+                Some('#') => Comment,
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), false);
+                    Unquoted
+                }
+            },
+            Backslash => match c {
+                None => {
+                    value.push('\\');
+                    push_seg(&mut segs, "\\", true);
+                    flush(&mut tokens, &mut value, &mut segs);
+                    break;
+                }
+                Some('\n') => Delimiter,
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), true);
+                    Unquoted
+                }
+            },
+            Unquoted => match c {
+                None => {
+                    flush(&mut tokens, &mut value, &mut segs);
+                    break;
+                }
+                Some('\'') => SingleQuoted,
+                Some('"') => DoubleQuoted,
+                Some('\\') => UnquotedBackslash,
+                Some('\t') | Some(' ') | Some('\n') => {
+                    flush(&mut tokens, &mut value, &mut segs);
+                    Delimiter
+                }
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), false);
+                    Unquoted
+                }
+            },
+            UnquotedBackslash => match c {
+                None => {
+                    value.push('\\');
+                    push_seg(&mut segs, "\\", true);
+                    flush(&mut tokens, &mut value, &mut segs);
+                    break;
+                }
+                Some('\n') => Unquoted,
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), true);
+                    Unquoted
+                }
+            },
+            SingleQuoted => match c {
+                None => return Err(shell_words::ParseError),
+                Some('\'') => Unquoted,
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), true);
+                    SingleQuoted
+                }
+            },
+            DoubleQuoted => match c {
+                None => return Err(shell_words::ParseError),
+                Some('"') => Unquoted,
+                Some('\\') => DoubleQuotedBackslash,
+                Some(c) => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), true);
+                    DoubleQuoted
+                }
+            },
+            DoubleQuotedBackslash => match c {
+                None => return Err(shell_words::ParseError),
+                Some('\n') => DoubleQuoted,
+                Some(c @ '$') | Some(c @ '`') | Some(c @ '"') | Some(c @ '\\') => {
+                    value.push(c);
+                    push_seg(&mut segs, &c.to_string(), true);
+                    DoubleQuoted
+                }
+                Some(c) => {
+                    value.push('\\');
+                    value.push(c);
+                    push_seg(&mut segs, &format!("\\{c}"), true);
+                    DoubleQuoted
+                }
+            },
+            Comment => match c {
+                None => break,
+                Some('\n') => Delimiter,
+                Some(_) => Comment,
+            },
+        }
+    }
+
+    Ok(tokens)
+}
+
+/// Prepare a portable command for dispatch: expand positional arguments,
+/// split with shell-word rules, then interpolate environment placeholders per
+/// token without re-splitting. Keeps each token's quoting provenance so data
+/// values can be told apart from unquoted patterns.
+/// provenance so data values can be told apart from unquoted patterns.
+pub fn expand_portable_tokens(
+    cmd_str: &str,
+    args: &[String],
+    env_vars: &HashMap<String, String>,
+) -> Result<Vec<PortableToken>> {
+    let expanded = expand_positional_args(cmd_str, args);
+    let tokens =
+        scan_portable_tokens(&expanded).context("Failed to parse portable command arguments")?;
+    Ok(tag_env_tokens(tokens, env_vars))
+}
+
+/// Replace `${VAR}`/`$VAR` inside each token's segments, marking every
+/// substituted value as data so it can never be glob-expanded.
+fn tag_env_tokens(
+    tokens: Vec<PortableToken>,
+    env_vars: &HashMap<String, String>,
+) -> Vec<PortableToken> {
+    tokens
+        .into_iter()
+        .map(|mut token| {
+            let mut segs = Vec::new();
+            for seg in std::mem::take(&mut token.segs) {
+                segs.extend(tag_env_seg(&seg, env_vars));
+            }
+            token.segs = merge_segs(segs);
+            token.value = token.segs.iter().map(|seg| seg.text.as_str()).collect();
+            token
+        })
+        .collect()
+}
+
+fn tag_env_seg(seg: &Seg, env_vars: &HashMap<String, String>) -> Vec<Seg> {
+    let mut out = Vec::new();
+    let mut last = 0;
+    for caps in ENV_RE.captures_iter(&seg.text) {
+        let range = caps.get(0).unwrap().range();
+        if range.start > last {
+            out.push(Seg {
+                text: seg.text[last..range.start].to_string(),
+                data: seg.data,
+            });
+        }
         let key = caps
             .get(1)
             .or_else(|| caps.get(2))
             .map(|m| m.as_str())
             .unwrap_or("");
         match env_vars.get(key) {
-            Some(val) => val.to_string(),
-            None => caps.get(0).unwrap().as_str().to_string(),
+            Some(val) => out.push(Seg {
+                text: val.to_string(),
+                data: true,
+            }),
+            None => out.push(Seg {
+                text: caps.get(0).unwrap().as_str().to_string(),
+                data: seg.data,
+            }),
         }
-    })
-    .to_string()
+        last = range.end;
+    }
+    if last < seg.text.len() {
+        out.push(Seg {
+            text: seg.text[last..].to_string(),
+            data: seg.data,
+        });
+    }
+    if out.is_empty() {
+        out.push(seg.clone());
+    }
+    out
 }
 
-/// Prepare a portable command for dispatch: expand positional arguments,
-/// split with shell-word rules, then interpolate environment placeholders per
-/// token without re-splitting.
-pub fn expand_portable_command(
-    cmd_str: &str,
-    args: &[String],
-    env_vars: &HashMap<String, String>,
-) -> Result<Vec<String>> {
-    let expanded = expand_positional_args(cmd_str, args);
-    let tokens = shell_words::split(&expanded).context("Failed to parse portable command arguments")?;
-    Ok(tokens
-        .iter()
-        .map(|token| interpolate_env_token(token, env_vars))
-        .collect())
+fn merge_segs(segs: Vec<Seg>) -> Vec<Seg> {
+    let mut merged: Vec<Seg> = Vec::new();
+    for seg in segs {
+        match merged.last_mut() {
+            Some(last) if last.data == seg.data => last.text.push_str(&seg.text),
+            _ => merged.push(seg),
+        }
+    }
+    merged
 }
 
 /// Read one child stream, redact it, optionally tee it to the terminal, and
@@ -443,6 +667,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scanner_splits_like_shell_words() {
+        let samples = [
+            r#""#,
+            "a b",
+            "'' x",
+            "a  b",
+            "  ",
+            r#"'a'''b'"#,
+            r#""a\qb""#,
+            "a\
+b",
+            "#comment only",
+            "cmd #comment",
+            "a#b c",
+            r#"x\ y"#,
+            "'quoted arg' plain",
+            r#""double "quoted" arg""#,
+            r#"trailing\"#,
+            "unclosed'",
+            r#"unclosed""#,
+            r#"a'b"#,
+        ];
+        for sample in samples {
+            let scanned = scan_portable_tokens(sample)
+                .map(|tokens| tokens.into_iter().map(|token| token.value).collect::<Vec<_>>());
+            let words = shell_words::split(sample);
+            assert_eq!(scanned.is_err(), words.is_err(), "sample {sample:?}");
+            if let (Ok(scanned), Ok(words)) = (&scanned, &words) {
+                assert_eq!(scanned, words, "sample {sample:?}");
+            }
+        }
+    }
+
+    #[test]
     fn test_expand_positional_args_legacy_append() {
         let cmd = "echo hello";
         let args = vec!["world".to_string()];
@@ -529,7 +787,8 @@ mod tests {
         let mut env = HashMap::new();
         env.insert("MY_VAR".to_string(), "value with spaces".to_string());
 
-        let expanded = expand_portable_command("p:cat $MY_VAR", &[], &env).unwrap();
+        let tokens = expand_portable_tokens("p:cat $MY_VAR", &[], &env).unwrap();
+        let expanded: Vec<String> = tokens.iter().map(|token| token.value.clone()).collect();
         assert_eq!(expanded, vec!["p:cat", "value with spaces"]);
     }
 
@@ -539,7 +798,8 @@ mod tests {
         env.insert("MY_VAR".to_string(), "value".to_string());
 
         let args = vec!["arg1".to_string()];
-        let expanded = expand_portable_command("p:cat $1 $MY_VAR", &args, &env).unwrap();
+        let tokens = expand_portable_tokens("p:cat $1 $MY_VAR", &args, &env).unwrap();
+        let expanded: Vec<String> = tokens.iter().map(|token| token.value.clone()).collect();
         assert_eq!(expanded, vec!["p:cat", "arg1", "value"]);
     }
 }

@@ -5,8 +5,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use crate::runner::common::expand_globs;
+use crate::utils::PortableToken;
 
-pub fn handle_cat(args: &[String]) -> Result<()> {
+pub fn handle_cat(args: &[PortableToken]) -> Result<()> {
     let mut expanded_args = Vec::new();
     let mut parsing_flags = true;
 
