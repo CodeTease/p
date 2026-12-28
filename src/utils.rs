@@ -20,6 +20,10 @@ pub enum CaptureMode {
     Inherit,
     Buffer,
     Tee,
+    /// Capture like `Buffer`, but never echo anything to the console and
+    /// report only standard output. Used for internal commands (dynamic env
+    /// resolution, conditions) whose output must stay out of the terminal.
+    Quiet,
 }
 
 /// Replace `$1`, `$2`, ... and `$@` in a shell command template.
@@ -250,6 +254,16 @@ fn pump<R: Read + Send + 'static>(
     })
 }
 
+/// Seconds -> duration using the runner's timeout rules: 0 disables the
+/// timeout, an unset task timeout falls back to the 30-minute default.
+pub fn task_timeout_duration(timeout_sec: Option<u64>) -> Option<Duration> {
+    match timeout_sec {
+        Some(0) => None,
+        Some(secs) => Some(Duration::from_secs(secs)),
+        None => Some(Duration::from_secs(1800)),
+    }
+}
+
 pub fn run_shell_command(
     cmd_str: &str,
     env_vars: &HashMap<String, String>,
@@ -285,7 +299,7 @@ pub fn run_shell_command(
             command.stdout(Stdio::inherit());
             command.stderr(Stdio::inherit());
         },
-        CaptureMode::Buffer | CaptureMode::Tee => {
+        CaptureMode::Buffer | CaptureMode::Tee | CaptureMode::Quiet => {
             command.stdout(Stdio::piped());
             command.stderr(Stdio::piped());
         }
@@ -296,9 +310,10 @@ pub fn run_shell_command(
     // For logging (merged)
     let captured_log = Arc::new(Mutex::new(String::new()));
     
-    // For Buffer mode printing (separated)
-    let captured_stdout = if mode == CaptureMode::Buffer { Some(Arc::new(Mutex::new(String::new()))) } else { None };
-    let captured_stderr = if mode == CaptureMode::Buffer { Some(Arc::new(Mutex::new(String::new()))) } else { None };
+    // For Buffer mode printing (separated); Quiet keeps stdout for its value.
+    let capture_separate = matches!(mode, CaptureMode::Buffer | CaptureMode::Quiet);
+    let captured_stdout = if capture_separate { Some(Arc::new(Mutex::new(String::new()))) } else { None };
+    let captured_stderr = if capture_separate { Some(Arc::new(Mutex::new(String::new()))) } else { None };
 
     let mut threads = vec![];
 
@@ -363,7 +378,14 @@ pub fn run_shell_command(
         let _ = t.join();
     }
 
-    let final_log = if mode != CaptureMode::Inherit {
+    let final_log = if mode == CaptureMode::Quiet {
+        // Internal commands report standard output only and never echo to
+        // the console; callers redact anything they display.
+        captured_stdout
+            .as_ref()
+            .map(|buf| buf.lock().unwrap().clone())
+            .unwrap_or_default()
+    } else if mode != CaptureMode::Inherit {
         let log = captured_log.lock().unwrap().clone();
 
         if mode == CaptureMode::Buffer {
