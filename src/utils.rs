@@ -657,11 +657,19 @@ pub fn run_shell_command(
         match deadline {
             Some(deadline) => {
                 let mut timed_out = false;
+                let mut received = 0;
                 for _ in 0..threads.len() {
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    if done_rx.recv_timeout(remaining).is_err() {
-                        timed_out = true;
-                        break;
+                    match done_rx.recv_timeout(remaining) {
+                        Ok(()) => received += 1,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            timed_out = true;
+                            break;
+                        }
+                        // Every pump dropped its sender without signalling
+                        // (for example a panicked reader): the streams are
+                        // closed, which is not a timeout.
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 if timed_out {
@@ -671,7 +679,7 @@ pub fn run_shell_command(
                     // been recycled; a raw group kill on the stale pid could
                     // hit an unrelated process group, so skip it and let the
                     // bounded grace drain finish before reporting the timeout.
-                    drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                    drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
                     let t = budget.expect("bounded drain only runs with a timeout");
                     bail!("Execution timed out after {:?}", t);
                 }
