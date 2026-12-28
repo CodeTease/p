@@ -286,4 +286,94 @@ cmds = ["p:cat $DIR/*.txt"]
     assert!(text.contains("ONE"), "{text}");
     assert!(text.contains("TWO"), "{text}");
 }
+#[test]
+fn shell_operators_glued_to_words_are_rejected() {
+    let dir = TempDir::new("portable-glued-operator");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.bad]
+cmds = ["p:mkdir foo&&echo done"]
+"#,
+    );
+
+    let output = p(dir.path(), &["bad"]);
+    assert_failure(&output);
+    assert!(stderr(&output).contains("shell operator"));
+    assert!(!dir.exists("foo&&echo"));
+    assert!(!dir.exists("done"));
+}
+
+#[test]
+fn portable_command_line_is_quoted_when_displayed() {
+    let dir = TempDir::new("portable-quoted-display");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.show]
+cmds = ["p:cat \"a b\""]
+"#,
+    );
+
+    let output = p(dir.path(), &["show", "--dry-run"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(text.contains("p:cat 'a b'"), "{text}");
+    assert!(!text.contains("p:cat a b\n"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_symlinks_can_be_removed_moved_and_listed() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new("portable-dangling");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.remove]
+cmds = ["p:rm link"]
+
+[runner.move]
+cmds = ["p:mv link dest"]
+
+[runner.list]
+cmds = ["p:ls link"]
+"#,
+    );
+    dir.mkdir("dest");
+
+    symlink("/nonexistent", dir.join("link")).unwrap();
+    assert_success(&p(dir.path(), &["remove"]));
+    assert!(!dir.join("link").exists());
+
+    symlink("/nonexistent", dir.join("link")).unwrap();
+    assert_success(&p(dir.path(), &["move"]));
+    assert!(dir.join("dest/link").symlink_metadata().is_ok());
+
+    symlink("/nonexistent", dir.join("link")).unwrap();
+    let listed = p(dir.path(), &["list"]);
+    assert_success(&listed);
+    assert!(stdout(&listed).contains("link"));
+}
+
+#[test]
+fn copying_onto_a_hard_link_of_the_source_fails_without_truncating() {
+    let dir = TempDir::new("portable-hardlink-copy");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.copy]
+cmds = ["p:cp a b"]
+"#,
+    );
+    dir.write("a", "DATA\n");
+    std::fs::hard_link(dir.join("a"), dir.join("b")).unwrap();
+
+    let output = p(dir.path(), &["copy"]);
+    assert_failure(&output);
+    assert!(stderr(&output).contains("same file"));
+    assert_eq!(dir.read("a"), "DATA\n");
+    assert_eq!(dir.read("b"), "DATA\n");
+}
+
 
