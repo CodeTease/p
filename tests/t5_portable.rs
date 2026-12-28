@@ -198,3 +198,92 @@ cmds = ["p:cat *.nomatch"]
     assert_failure(&unmatched);
     assert!(stderr(&unmatched).contains("*.nomatch"));
 }
+#[test]
+fn user_arguments_are_never_glob_expanded() {
+    let dir = TempDir::new("portable-arg-glob");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.clean]
+cmds = ["p:rm -rf $1"]
+"#,
+    );
+    dir.mkdir("sub");
+    dir.write("sub/keep.txt", "keep");
+    dir.write("keep.txt", "keep");
+
+    let output = p(dir.path(), &["clean", "--", "*"]);
+    assert_success(&output);
+    assert!(dir.exists("sub/keep.txt"));
+    assert!(dir.exists("keep.txt"));
+}
+
+#[test]
+fn env_values_are_never_glob_expanded() {
+    let dir = TempDir::new("portable-env-glob");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+VAR = "*.txt"
+
+[runner.show]
+cmds = ["p:cat $VAR"]
+"#,
+    );
+    dir.write("a.txt", "A\n");
+    dir.write("b.txt", "B\n");
+    dir.write("*.txt", "STAR\n");
+
+    let output = p(dir.path(), &["show"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(text.contains("STAR"), "{text}");
+    assert!(!text.contains("\nA\n"), "{text}");
+    assert!(!text.contains("\nB\n"), "{text}");
+}
+
+#[test]
+fn quoted_globs_stay_literal() {
+    let dir = TempDir::new("portable-quoted-glob");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.show]
+cmds = ["p:cat \"*.txt\""]
+"#,
+    );
+    dir.write("a.txt", "A\n");
+    dir.write("b.txt", "B\n");
+
+    let output = p(dir.path(), &["show"]);
+    assert_failure(&output);
+    let text = stdout(&output);
+    assert!(!text.contains("\nA\n"), "{text}");
+    assert!(!text.contains("\nB\n"), "{text}");
+}
+
+#[test]
+fn unquoted_pattern_still_expands_behind_env_prefix() {
+    let dir = TempDir::new("portable-mixed-glob");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+DIR = "d"
+
+[runner.show]
+cmds = ["p:cat $DIR/*.txt"]
+"#,
+    );
+    dir.mkdir("d");
+    dir.write("d/one.txt", "ONE\n");
+    dir.write("d/two.txt", "TWO\n");
+
+    let output = p(dir.path(), &["show"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(text.contains("ONE"), "{text}");
+    assert!(text.contains("TWO"), "{text}");
+}
+
