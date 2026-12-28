@@ -450,8 +450,19 @@ fn pump<R: Read + Send + 'static>(
     redactor: Option<Redactor>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let reader = BufReader::new(reader);
-        for line in reader.lines().map_while(Result::ok) {
+        let mut reader = BufReader::new(reader);
+        let mut chunk: Vec<u8> = Vec::new();
+        loop {
+            chunk.clear();
+            match reader.read_until(b'\n', &mut chunk) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let mut line = String::from_utf8_lossy(&chunk).into_owned();
+            if line.ends_with('\n') {
+                line.pop();
+            }
             let line = match &redactor {
                 Some(redactor) => redactor.redact(&line),
                 None => line,
@@ -602,7 +613,7 @@ pub fn run_shell_command(
         let _ = t.join();
     }
 
-    let final_log = if mode == CaptureMode::Quiet {
+let final_log = if mode == CaptureMode::Quiet {
         // Internal commands report standard output only and never echo to
         // the console; callers redact anything they display.
         captured_stdout
