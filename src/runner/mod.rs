@@ -13,7 +13,8 @@ use std::time::Duration;
 use rayon::prelude::*;
 use crate::config::{PavidiConfig, LogStrategy, active_settings, active_shell};
 use crate::utils::{
-    detect_shell, expand_portable_command, expand_positional_args, run_shell_command, CaptureMode,
+    detect_shell, expand_portable_command, expand_positional_args, run_shell_command,
+    task_timeout_duration, CaptureMode,
 };
 use crate::logger::{write_log, Redactor};
 use self::graph::TaskGraph;
@@ -40,6 +41,11 @@ struct TaskSpec {
     retry: Option<u32>,
     retry_delay: Option<u64>,
     finally: Option<Vec<String>>,
+}
+
+/// Timeout seconds configured for a task (None when the task leaves it unset).
+pub fn configured_task_timeout(task: &RunnerTask) -> Option<u64> {
+    TaskSpec::from(task).timeout
 }
 
 impl From<&RunnerTask> for TaskSpec {
@@ -140,11 +146,7 @@ fn execute_command_list(
         CaptureMode::Inherit
     };
 
-    let timeout_duration = match timeout_sec {
-        Some(0) => None,
-        Some(s) => Some(Duration::from_secs(s)),
-        None => Some(Duration::from_secs(1800)),
-    };
+    let timeout_duration = task_timeout_duration(timeout_sec);
 
     let retry_delay_duration = Duration::from_secs(retry_delay);
 
@@ -443,14 +445,15 @@ fn execute_task_body(
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
             let cmd = expand_positional_args(&raw_cmd, &[]);
-            // Silent execution
+            // Silent execution: Quiet mode captures without printing, and the
+            // condition runs under the task's timeout like any other command.
             let (code, _) = run_shell_command(
                 &cmd,
                 &config.env,
-                CaptureMode::Buffer,
+                CaptureMode::Quiet,
                 task_name,
                 &shell_cmd,
-                None,
+                task_timeout_duration(timeout_sec),
                 Some(&redactor),
             )?;
 
@@ -479,14 +482,15 @@ fn execute_task_body(
             // Conditions describe the task, not its invocation: user arguments
             // must never be appended to them.
             let cmd = expand_positional_args(&raw_cmd, &[]);
-            // Silent execution
+            // Silent execution: Quiet mode captures without printing, and the
+            // condition runs under the task's timeout like any other command.
             let (code, _) = run_shell_command(
                 &cmd,
                 &config.env,
-                CaptureMode::Buffer,
+                CaptureMode::Quiet,
                 task_name,
                 &shell_cmd,
-                None,
+                task_timeout_duration(timeout_sec),
                 Some(&redactor),
             )?;
 
