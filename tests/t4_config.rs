@@ -172,6 +172,7 @@ cmds = ["echo ran"]
     assert!(text.contains("ran"), "{text}");
 }
 
+#[cfg(unix)]
 #[test]
 fn dynamic_env_value_comes_from_stdout_only() {
     let dir = TempDir::new("config-dynamic-stdout");
