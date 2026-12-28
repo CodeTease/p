@@ -1,14 +1,15 @@
 use anyhow::{Context, Result, bail};
 use colored::*;
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::env;
 use wait_timeout::ChildExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::io::{BufReader, BufRead, Read};
 use regex::Regex;
 use std::thread;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::mpsc;
 use crate::logger::Redactor;
 
 static ENV_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -440,7 +441,8 @@ fn merge_segs(segs: Vec<Seg>) -> Vec<Seg> {
 }
 
 /// Read one child stream, redact it, optionally tee it to the terminal, and
-/// accumulate it for logging and buffer-mode reporting.
+/// accumulate it for logging and buffer-mode reporting. Sends `()` on `done`
+/// once the stream reaches EOF so callers can bound how long they wait.
 fn pump<R: Read + Send + 'static>(
     reader: R,
     is_stderr: bool,
@@ -448,6 +450,7 @@ fn pump<R: Read + Send + 'static>(
     log: Arc<Mutex<String>>,
     buffer: Option<Arc<Mutex<String>>>,
     redactor: Option<Redactor>,
+    done: mpsc::Sender<()>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -486,7 +489,32 @@ fn pump<R: Read + Send + 'static>(
                 buffer.push('\n');
             }
         }
+        let _ = done.send(());
     })
+}
+
+/// Wait for `count` pump threads to signal EOF on their stream. With a grace
+/// period each wait is bounded so a descendant that never closes its pipe end
+/// cannot hang the caller; returns whether every signal arrived.
+fn drain_readers(done_rx: &mpsc::Receiver<()>, count: usize, grace: Option<Duration>) -> bool {
+    let grace_deadline = grace.map(|g| Instant::now() + g);
+    let mut all_signalled = true;
+    for _ in 0..count {
+        let ok = match grace_deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                done_rx.recv_timeout(remaining).is_ok()
+            }
+            None => {
+                let _ = done_rx.recv();
+                true
+            }
+        };
+        if !ok {
+            all_signalled = false;
+        }
+    }
+    all_signalled
 }
 
 /// Seconds -> duration using the runner's timeout rules: 0 disables the
@@ -551,9 +579,11 @@ pub fn run_shell_command(
     let captured_stderr = if capture_separate { Some(Arc::new(Mutex::new(String::new()))) } else { None };
 
     let mut threads = vec![];
+    let (done_tx, done_rx) = mpsc::channel::<()>();
 
     if mode != CaptureMode::Inherit {
         if let Some(stdout) = child.stdout.take() {
+            let tx = done_tx.clone();
             threads.push(pump(
                 stdout,
                 false,
@@ -561,10 +591,12 @@ pub fn run_shell_command(
                 captured_log.clone(),
                 captured_stdout.clone(),
                 redactor.cloned(),
+                tx,
             ));
         }
 
         if let Some(stderr) = child.stderr.take() {
+            let tx = done_tx.clone();
             threads.push(pump(
                 stderr,
                 true,
@@ -572,34 +604,44 @@ pub fn run_shell_command(
                 captured_log.clone(),
                 captured_stderr.clone(),
                 redactor.cloned(),
+                tx,
             ));
         }
     }
+    drop(done_tx);
 
-    let status = match timeout {
+    // The task timeout covers the whole command: waiting for the shell, and
+    // draining its output. A background descendant may keep a pipe write end
+    // open after the shell exited, so the drain must respect the deadline too;
+    // an unbounded join would hang p until that descendant exits on its own.
+    let budget = timeout;
+    let started = Instant::now();
+    let deadline = budget.map(|t| started + t);
+
+    let kill_group = |child: &mut Child| {
+        #[cfg(unix)]
+        {
+            // Negative pid targets the whole process group.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+    };
+
+    let status = match budget {
         Some(t) => {
             match child.wait_timeout(t).context("Failed to wait on child")? {
                 Some(status) => status,
                 None => {
-                    #[cfg(unix)]
-                    {
-                        // Negative pid targets the whole process group.
-                        unsafe {
-                            libc::kill(-(child.id() as i32), libc::SIGKILL);
-                        }
-                    }
-                    let _ = child.kill();
-                    child.wait().context("Failed to wait on killed child")?;
+                    kill_group(&mut child);
+                    let _ = child.wait();
 
-                    // With the group terminated the readers reach EOF; join so
-                    // no thread keeps writing to the terminal after the task
-                    // reports a timeout.
-                    #[cfg(unix)]
-                    for thread in threads {
-                        let _ = thread.join();
-                    }
-                    #[cfg(not(unix))]
-                    drop(threads);
+                    // With the group terminated the readers reach EOF; wait a
+                    // short grace so no thread keeps writing to the terminal
+                    // after the task reports a timeout, but never hang on a
+                    // descendant that escaped the group.
+                    drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
 
                     bail!("Execution timed out after {:?}", t);
                 }
@@ -608,12 +650,41 @@ pub fn run_shell_command(
         None => child.wait().context("Failed to wait on child")?,
     };
 
-    // Wait for readers to finish
-    for t in threads {
-        let _ = t.join();
+    // Wait for readers to finish. Without a deadline this waits as long as the
+    // streams stay open; with one it stops at the task timeout and reports a
+    // timeout instead of hanging.
+    if !threads.is_empty() {
+        match deadline {
+            Some(deadline) => {
+                let mut timed_out = false;
+                for _ in 0..threads.len() {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if done_rx.recv_timeout(remaining).is_err() {
+                        timed_out = true;
+                        break;
+                    }
+                }
+                if timed_out {
+                    // Readers still hold the pipes past the task timeout: the
+                    // shell already exited, so terminate the group (which
+                    // closes the descendant-held write ends) instead of
+                    // waiting for it.
+                    kill_group(&mut child);
+                    drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
+                    let t = budget.expect("bounded drain only runs with a timeout");
+                    bail!("Execution timed out after {:?}", t);
+                }
+            }
+            None => {
+                drain_readers(&done_rx, threads.len(), None);
+            }
+        }
+        for t in threads {
+            let _ = t.join();
+        }
     }
 
-let final_log = if mode == CaptureMode::Quiet {
+    let final_log = if mode == CaptureMode::Quiet {
         // Internal commands report standard output only and never echo to
         // the console; callers redact anything they display.
         captured_stdout
