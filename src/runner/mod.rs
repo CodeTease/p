@@ -8,6 +8,7 @@ pub mod run_state;
 
 use anyhow::{Context, Result, bail};
 use colored::*;
+use shell_words::quote;
 use std::collections::HashSet;
 use std::time::Duration;
 use rayon::prelude::*;
@@ -167,7 +168,16 @@ fn execute_command_list(
         let portable = cmd.trim_start().starts_with("p:");
         let (final_cmd, portable_args): (String, Option<Vec<PortableToken>>) = if portable {
             let args = expand_portable_tokens(cmd, extra_args, &config.env)?;
-            let display: Vec<String> = args.iter().map(|token| token.value.clone()).collect();
+            let display: Vec<String> = args
+                .iter()
+                .map(|token| {
+                    if token.segs.iter().any(|seg| seg.data) {
+                        quote(&token.value).to_string()
+                    } else {
+                        token.value.clone()
+                    }
+                })
+                .collect();
             (display.join(" "), Some(args))
         } else {
             (expand_positional_args(cmd, extra_args), None)
