@@ -4,6 +4,9 @@ use support::{
     assert_failure, assert_success, last_stdout_line, p, p_with_env, stderr, stdout, TempDir,
 };
 
+#[cfg(unix)]
+use std::time::{Duration, Instant};
+
 #[test]
 fn extensions_load_alphabetically_and_override_env_and_tasks() {
     let dir = TempDir::new("config-extensions");
@@ -145,6 +148,76 @@ cmds = ["echo $DYN"]
     let output = p(dir.path(), &["run"]);
     assert_success(&output);
     assert_eq!(last_stdout_line(&output), "ok");
+}
+
+#[test]
+fn dynamic_env_resolution_keeps_output_off_the_console() {
+    let dir = TempDir::new("config-dynamic-quiet");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+DYN = "$(echo SHOULD-NOT-PRINT)"
+
+[runner.run]
+cmds = ["echo ran"]
+"#,
+    );
+
+    let output = p(dir.path(), &["run"]);
+    assert_success(&output);
+    let text = stdout(&output);
+    assert!(!text.contains("SHOULD-NOT-PRINT"), "{text}");
+    assert!(!text.contains("[env:DYN]"), "{text}");
+    assert!(text.contains("ran"), "{text}");
+}
+
+#[test]
+fn dynamic_env_value_comes_from_stdout_only() {
+    let dir = TempDir::new("config-dynamic-stdout");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+MIXED = "$(sh -c 'echo out; echo err >&2')"
+
+[runner.run]
+cmds = ['echo "[$MIXED]"']
+"#,
+    );
+
+    let output = p(dir.path(), &["run"]);
+    assert_success(&output);
+    assert_eq!(last_stdout_line(&output), "[out]");
+}
+
+#[cfg(unix)]
+#[test]
+fn dynamic_env_resolution_honours_the_task_timeout() {
+    let dir = TempDir::new("config-dynamic-timeout");
+    dir.write(
+        "p.toml",
+        r#"
+[env]
+SLOW = "$(sleep 5)"
+
+[runner.run]
+cmds = ["echo ran"]
+timeout = 1
+"#,
+    );
+
+    let started = Instant::now();
+    let output = p(dir.path(), &["run"]);
+    let elapsed = started.elapsed();
+
+    assert_failure(&output);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "env timeout took too long: {:?}",
+        elapsed
+    );
+    assert!(stderr(&output).contains("timed out"));
 }
 
 #[test]
