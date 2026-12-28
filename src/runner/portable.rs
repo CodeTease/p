@@ -44,9 +44,10 @@ pub fn run_portable_command(args: &[PortableToken]) -> Result<()> {
     let operator = args
         .iter()
         .find_map(|arg| {
+            let is_command_text = !arg.raw_text().is_empty();
             SHELL_OPERATORS
                 .iter()
-                .find(|operator| arg.value == **operator)
+                .find(|operator| is_command_text && arg.value == **operator)
                 .copied()
         })
         .or_else(|| args.iter().find_map(attached_operator));
