@@ -43,7 +43,6 @@ dotenvy = "0.15"
 log = "0.4"
 env_logger = "0.11"
 which = "8.0.0"
-wait-timeout = "0.2.1"
 
 # Hashing for Smart Cache
 blake3 = "1.8"
@@ -55,6 +54,9 @@ chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+wait-timeout = "0.2.1"
 
 [profile.release]
 strip = true
