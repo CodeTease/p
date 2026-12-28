@@ -2,6 +2,22 @@
 
 use anyhow::{Result, Context, bail};
 use std::fs;
+use std::path::Path;
+
+/// True when both paths resolve to the same file, even through hard links.
+#[cfg(unix)]
+fn same_file(source: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(source), fs::metadata(target)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_source: &Path, _target: &Path) -> bool {
+    false
+}
 use crate::runner::common::copy_dir_recursive;
 use crate::runner::common::ensure_destination_outside_source;
 use crate::runner::common::expand_globs;
@@ -48,6 +64,13 @@ pub fn handle_cp(args: &[PortableToken]) -> Result<()> {
             }
         } else {
             ensure_destination_outside_source(&source, &target)?;
+            if same_file(&source, &target) {
+                bail!(
+                    "cp: '{}' and '{}' are the same file",
+                    source.display(),
+                    target.display()
+                );
+            }
             fs::copy(&source, &target).with_context(|| {
                 format!(
                     "Failed to copy {} to {}",
