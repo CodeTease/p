@@ -146,6 +146,7 @@ finally = ["sh cleanup.sh"]
     assert!(!dir.exists("cleanup-marker"));
 }
 
+#[cfg(unix)]
 #[test]
 fn condition_output_stays_off_the_console() {
     let dir = TempDir::new("exec-condition-quiet");
