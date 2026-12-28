@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 use std::env;
 use crate::runner::task::RunnerTask;
 use regex::Regex;
-use crate::utils::{run_shell_command, CaptureMode, detect_shell};
+use crate::logger::Redactor;
+use crate::utils::{run_shell_command, CaptureMode, detect_shell, task_timeout_duration};
 
 #[derive(Debug, Deserialize)]
 pub struct PavidiConfig {
@@ -270,8 +271,9 @@ fn compile_secret_patterns(config: &mut PavidiConfig) {
 /// This has side effects and must only be called when a task is actually about
 /// to run. Inspection commands (`--list`, `--info`, `--env`) and dry runs keep
 /// the raw values untouched.
-pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
+pub fn resolve_dynamic_env(config: &mut PavidiConfig, timeout_sec: Option<u64>) -> Result<()> {
     let shell = detect_shell(active_shell(config));
+    let redactor = Redactor::from_config(config);
 
     let mut updates = HashMap::new();
 
@@ -279,23 +281,28 @@ pub fn resolve_dynamic_env(config: &mut PavidiConfig) -> Result<()> {
         if let Some(captures) = DYNAMIC_ENV_RE.captures(value) {
             let command = captures.get(1).map(|m| m.as_str()).unwrap_or("");
             if !command.trim().is_empty() {
+                // Quiet mode captures standard output only and never echoes
+                // anything to the console, so dynamic values (and anything
+                // secret inside them) stay out of the terminal; the value is
+                // deliberately left unredacted because it becomes the variable.
                 let (code, output) = run_shell_command(
                     command,
                     &config.env,
-                    CaptureMode::Buffer,
+                    CaptureMode::Quiet,
                     &format!("env:{}", key),
                     &shell,
-                    None,
+                    task_timeout_duration(timeout_sec),
                     None,
                 )?;
 
                 if code != 0 {
-                    bail!(
+                    let message = redactor.redact(&format!(
                         "❌ Failed to resolve dynamic environment variable '{}': Command '{}' failed with exit code {}.",
                         key,
                         command,
                         code
-                    );
+                    ));
+                    bail!("{}", message);
                 }
 
                 updates.insert(key.clone(), output.trim().to_string());
@@ -385,7 +392,7 @@ mod tests {
             .collect();
         assert_eq!(sources, vec!["p.toml", "p.local.toml", ".env"]);
 
-        resolve_dynamic_env(&mut config).unwrap();
+        resolve_dynamic_env(&mut config, None).unwrap();
         let history = &config.env_provenance["FOO"];
         assert_eq!(history.last().unwrap().0, "dynamic");
         assert_eq!(history.last().unwrap().1, "dotenv");
