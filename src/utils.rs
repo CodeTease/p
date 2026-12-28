@@ -701,13 +701,13 @@ pub fn run_shell_command(
             thread::sleep(poll);
         }
 
-        let group_kill_safe = !waitid_broken;
-
         // Fallback when zombie tracking is unusable: poll waitpid (which reaps
         // on exit) and disable every group kill, since the pid may already be
         // recycled once reaped or auto-reaped.
         let mut fallback_raw: Option<i32> = None;
         let mut reaped_by_fallback = false;
+        let mut fallback_errno: Option<i32> = None;
+        let mut auto_reaped = false;
         if waitid_broken {
             let mut fb_deadline = false;
             loop {
@@ -719,6 +719,15 @@ pub fn run_shell_command(
                     break;
                 }
                 if r < 0 {
+                    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    if errno == libc::EINTR {
+                        thread::sleep(poll);
+                        continue;
+                    }
+                    fallback_errno = Some(errno);
+                    if errno == libc::ECHILD {
+                        auto_reaped = true;
+                    }
                     break;
                 }
                 let deadline_passed = budget.is_some_and(|t| wait_started.elapsed() >= t);
@@ -729,7 +738,11 @@ pub fn run_shell_command(
                 thread::sleep(poll);
             }
             if fb_deadline {
-                let _ = child.kill();
+                // The fallback waitpid just observed the child still running
+                // (it returned 0), so its pid cannot be recycled yet: kill the
+                // whole group so spawned descendants close the pipes instead
+                // of leaving the reader threads blocked after the timeout.
+                kill_group(&mut child);
                 let _ = child.wait();
                 drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
                 let t = budget.expect("fallback deadline only runs with a timeout");
@@ -737,6 +750,7 @@ pub fn run_shell_command(
             }
         }
 
+        let group_kill_safe = !waitid_broken && !reaped_by_fallback && !auto_reaped;
         if deadline_hit {
             // The shell never exited inside the task timeout; it is still
             // running or exiting unreaped, so the pid is not recycled yet.
@@ -785,10 +799,17 @@ pub fn run_shell_command(
                         // the pid is not recycled: terminate the group (which
                         // closes the descendant-held write ends) instead of
                         // leaking the blocked readers, then reap before
-                        // reporting the timeout.
-                        kill_group(&mut child);
+                        // reporting the timeout. In the fallback the child may
+                        // already be reaped or auto-reaped, so the pid can be
+                        // recycled: skip the group kill and reap there.
+                        let pid_unreaped = !waitid_broken && !reaped_by_fallback && !auto_reaped;
+                        if pid_unreaped {
+                            kill_group(&mut child);
+                        }
                         drain_readers(&done_rx, threads.len() - received, Some(Duration::from_millis(1000)));
-                        reap_raw_status(child.id());
+                        if pid_unreaped {
+                            reap_raw_status(child.id());
+                        }
                         let t = budget.expect("bounded drain only runs with a timeout");
                         bail!("Execution timed out after {:?}", t);
                     }
@@ -803,7 +824,14 @@ pub fn run_shell_command(
         }
 
         if waitid_broken && !reaped_by_fallback {
-            // The child was reaped somewhere else; plain wait reports it.
+            // The child was reaped somewhere else; plain wait reports it only
+            // while it is still ours (a non-ECHILD failure). When children are
+            // auto-reaped there is no status for plain wait to report.
+            if fallback_errno == Some(libc::ECHILD) {
+                bail!(
+                    "Exit status unavailable: child processes are auto-reaped in this environment (SIGCHLD ignored or SA_NOCLDWAIT); cannot wait for the task command"
+                );
+            }
             status = child.wait().context("Failed to wait on child")?;
         } else {
             let raw = if reaped_by_fallback {
