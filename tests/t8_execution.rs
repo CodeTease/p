@@ -1,6 +1,6 @@
 mod support;
 
-use support::{assert_failure, assert_success, p, stderr, TempDir};
+use support::{assert_failure, assert_success, p, stderr, stdout, TempDir};
 
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -144,6 +144,62 @@ finally = ["sh cleanup.sh"]
     let output = p(dir.path(), &["skip"]);
     assert_success(&output);
     assert!(!dir.exists("cleanup-marker"));
+}
+
+#[test]
+fn condition_output_stays_off_the_console() {
+    let dir = TempDir::new("exec-condition-quiet");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.gated]
+cmds = ["echo MAIN-RAN"]
+run_if = "echo CONDITION-OUTPUT && true"
+
+[runner.skipped]
+cmds = ["echo SHOULD-NOT-RUN"]
+skip_if = "echo SKIPCOND && false"
+"#,
+    );
+
+    let gated = p(dir.path(), &["gated"]);
+    assert_success(&gated);
+    let text = stdout(&gated);
+    assert!(text.contains("MAIN-RAN"), "{text}");
+    assert!(!text.contains("CONDITION-OUTPUT"), "{text}");
+
+    let skipped = p(dir.path(), &["skipped"]);
+    assert_success(&skipped);
+    let text = stdout(&skipped);
+    assert!(text.contains("SHOULD-NOT-RUN"), "{text}");
+    assert!(!text.contains("SKIPCOND"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn condition_timeout_respects_the_task_timeout() {
+    let dir = TempDir::new("exec-condition-timeout");
+    dir.write(
+        "p.toml",
+        r#"
+[runner.gated]
+cmds = ["echo MAIN-RAN"]
+run_if = "sleep 5"
+timeout = 1
+"#,
+    );
+
+    let started = Instant::now();
+    let output = p(dir.path(), &["gated"]);
+    let elapsed = started.elapsed();
+
+    assert_failure(&output);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "condition timeout took too long: {:?}",
+        elapsed
+    );
+    assert!(stderr(&output).contains("timed out"));
 }
 
 #[cfg(unix)]
