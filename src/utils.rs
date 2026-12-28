@@ -665,11 +665,12 @@ pub fn run_shell_command(
                     }
                 }
                 if timed_out {
-                    // Readers still hold the pipes past the task timeout: the
-                    // shell already exited, so terminate the group (which
-                    // closes the descendant-held write ends) instead of
-                    // waiting for it.
-                    kill_group(&mut child);
+                    // Readers still hold the pipes past the task timeout: a
+                    // descendant kept a write end open after the shell exited.
+                    // The shell has already been reaped, so its pid may have
+                    // been recycled; a raw group kill on the stale pid could
+                    // hit an unrelated process group, so skip it and let the
+                    // bounded grace drain finish before reporting the timeout.
                     drain_readers(&done_rx, threads.len(), Some(Duration::from_millis(1000)));
                     let t = budget.expect("bounded drain only runs with a timeout");
                     bail!("Execution timed out after {:?}", t);
